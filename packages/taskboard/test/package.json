@@ -1,0 +1,11 @@
+{
+  "name": "@vlln/dsh-plugin-taskboard-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "taskboard 插件的内存浏览器/Host 冒烟测试（仅测试用，不入 bundle 依赖）",
+  "dependencies": {
+    "jsdom": "^25.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

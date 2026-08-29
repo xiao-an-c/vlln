@@ -1,0 +1,27 @@
+{
+  "name": "@vlln/dsh-plugin-taskboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AIDO（爱做）· AI 任务清单 —— 给 AI 的任务列表管理器（DSH-taskboard 复刻改造版）：工作区自动同步为项目 + 左侧任务分类过滤器 + 权威分离（人类专属验收）+ 自动派工 Worker（挂 standard 预设、cwd 跟随所属工作区）+ 乐观版本并发控制。包名与工具名保留 taskboard 词干以兼容已安装身份与既有 prompt 契约",
+  "type": "module",
+  "main": "./.dsh-plugin/index.js",
+  "exports": {
+    ".": "./.dsh-plugin/index.js",
+    "./client": "./.dsh-plugin/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    ".dsh-plugin",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "license": "MIT"
+}

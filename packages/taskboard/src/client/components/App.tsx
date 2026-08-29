@@ -1,0 +1,452 @@
+// @vlln/dsh-plugin-taskboard 浏览器 half：全屏看板浮层（shell.overlay 槽位）。
+// 组合：左侧分类栏（纯过滤器）+ 七状态看板列 + 详情抽屉（人类权威操作/编辑/删除/评论）+ 弹窗。
+// 数据：5s 轮询 snapshot + 详情按需拉取；ctx 由入口经 props 注入（仅用 ctx.interval 轮询）。
+// 本组件只做状态编排与装配：RPC 动作分属各子组件（CategorySidebar/TaskDetail/TModal/EModal），
+// 列渲染在 BoardColumn，卡片与角标在 TaskCard，展示工具在 util.ts。
+//
+// DSH-8 优化：看板可全屏（头部 ⛶）、抽屉可加宽、Markdown 渲染、body 级 Portal 浮动窗口语义；
+// DSH-12 优化：更名 AIDO、done/canceled 列折叠、Esc 分层退出（全屏 → 抽屉 → 关板，一次一层）。
+// DSH-14 优化：任务关联（子任务 ↔ 主任务，Obsidian 式双向链接）—— 关联派生数据（卡片角标）、
+// 抽屉双向链接区（主任务/子任务互访）、新建/编辑弹窗与抽屉的主任务选择、从父任务新建子任务。
+// DSH-15 优化：会话结束可见——host 报告的最近结束 Worker 会话触发浏览器会话基线刷新（侧栏
+// 立即恢复显示）；详情抽屉「查看会话」打不开时挂内置会话回放查看器（SModal）。
+import { useEffect, useRef, useState } from 'react'
+import { call } from '../rpc'
+import { errorMessage } from '../util'
+import { APP_NAME, APP_SUB, APP_TITLE, STATUS_ORDER, FOLD_STATUSES, FOLD_THRESHOLD, setOpen, useOpen } from '../state'
+import { Sel } from './Sel'
+import { TModal } from './TModal'
+import { EModal } from './EModal'
+import { SModal } from './SModal'
+import { BoardColumn } from './BoardColumn'
+import { CategorySidebar } from './CategorySidebar'
+import { TaskDetail, type SessionsFace } from './TaskDetail'
+import { BodyPortal } from './Portal'
+import { descendantIdsOf } from '../util'
+import type { PresetInfo, PublicTask, RelatedTaskInfo, Snapshot, TaskDetailData, TaskEditValues, TaskFormValues } from '../types'
+
+/** App 需要的宿主 ctx 最小面（interval 轮询 + 会话服务透传给抽屉） */
+export interface BoardClientContext {
+  interval(fn: () => void, ms: number): () => void
+  sessions?: SessionsFace
+}
+
+const POLL_MS = 5000
+/** 「＋ 新建分类」之外的两个固定过滤行 */
+const UNCATEGORIZED = 'none'
+
+function FullscreenIcon({ active }: { active: boolean }) {
+  return (
+    <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true" style={{ marginRight: 4 }}>
+      {active
+        ? <path d="M4.5 1v3.5H1M7.5 11V7.5H11M11 4.5H7.5V1M1 7.5h3.5V11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        : <path d="M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>
+  )
+}
+
+/** 项目内任务按分类聚合计数（未归属或已删分类计入「未分类」） */
+function countByCategory(tasks: PublicTask[], knownCategoryIds: Record<string, string>): Record<string, number> {
+  const counts: Record<string, number> = { none: 0 }
+  for (const task of tasks) {
+    const categoryId = task.categoryId
+    if (categoryId !== null && knownCategoryIds[categoryId] !== undefined) {
+      counts[categoryId] = (counts[categoryId] ?? 0) + 1
+    } else {
+      counts.none++
+    }
+  }
+  return counts
+}
+
+/** DSH-14：项目内任务关联派生数据 —— id 索引 / 每任务子任务数 / 子任务→主任务编号（卡片角标用） */
+function buildTaskLinks(tasks: PublicTask[]): {
+  taskById: Record<string, PublicTask>
+  subtaskCounts: Record<string, number>
+  parentRefs: Record<string, string>
+} {
+  const taskById: Record<string, PublicTask> = {}
+  for (const t of tasks) taskById[t.id] = t
+  const subtaskCounts: Record<string, number> = {}
+  const parentRefs: Record<string, string> = {}
+  for (const t of tasks) {
+    const parentId = t.parentTaskId ?? null
+    if (parentId === null) continue
+    subtaskCounts[parentId] = (subtaskCounts[parentId] ?? 0) + 1
+    const parent = taskById[parentId]
+    if (parent !== undefined) parentRefs[t.id] = parent.identifier
+  }
+  return { taskById, subtaskCounts, parentRefs }
+}
+
+/**
+ * DSH-14：详情响应形状归一 —— 容忍旧版 host 不带 parent/subtasks 字段
+ * （web 进程未重启时「client 新 / 内存中 host 旧」的混合窗口）。不归一会在 TaskDetail
+ * 渲染时对 undefined 解引用抛错，React 整树卸载导致看板浮层消失。
+ * 展开优先：只覆写 DSH-14 已知字段，其余字段（如 DSH-15 sessionRunning）原样保留。
+ */
+function normalizeDetail(detail: TaskDetailData): TaskDetailData {
+  return {
+    ...detail,
+    task: { ...detail.task, parentTaskId: detail.task.parentTaskId ?? null },
+    parent: detail.parent ?? null,
+    subtasks: Array.isArray(detail.subtasks) ? detail.subtasks : [],
+    comments: Array.isArray(detail.comments) ? detail.comments : [],
+  }
+}
+
+export function App({ ctx }: { ctx: BoardClientContext }) {
+  const [isOpen] = useOpen()
+  const [snap, setSnap] = useState<Snapshot | null>(null)
+  const [projId, setProjId] = useState('')
+  const [catSel, setCatSel] = useState('')
+  const [error, setError] = useState('')
+  const [modal, setModal] = useState<'' | 'task'>('')
+  // DSH-14：从父任务抽屉「＋ 新建子任务」进入时固定的新任务主任务（null = 头部「＋ 任务」普通入口）
+  const [newParent, setNewParent] = useState<RelatedTaskInfo | null>(null)
+  const [auto, setAuto] = useState({ en: false, ac: 0 })
+  const [detId, setDetId] = useState<string | null>(null)
+  const [detD, setDetD] = useState<TaskDetailData | null>(null)
+  const [tk, setTk] = useState(0)
+  const [editOpen, setEditOpen] = useState(false)
+  // DSH-15：内置会话回放查看器（null = 关闭；详情抽屉「查看会话」主界面打不开时挂出）
+  const [sessId, setSessId] = useState<string | null>(null)
+  const [fs, setFs] = useState(false)
+  const [presets, setPresets] = useState<PresetInfo[]>([])
+  const [presetDef, setPresetDef] = useState('standard')
+  // DSH-12：done/canceled 列折叠记忆（undefined = 未手动操作，按 FOLD_THRESHOLD 自动判定）
+  const [folds, setFolds] = useState<Record<string, boolean>>({})
+  // DSH-15：已处理过的「最近结束会话」去重（避免同一会话反复触发基线刷新）
+  const endedSeen = useRef<Set<string>>(new Set())
+
+  /** 打开新建任务弹窗（parent 非空 = 从父任务抽屉进入，主任务固定不可改） */
+  function openCreate(parent: RelatedTaskInfo | null = null): void {
+    setNewParent(parent)
+    setModal('task')
+  }
+
+  // ---- 数据获取：快照轮询 / 自动化状态 / 任务详情（全部依赖 isOpen 与 tk） ----
+  function refresh(): void {
+    call<Snapshot>('taskboard.snapshot').then(setSnap).catch(() => {})
+  }
+  function bump(): void {
+    setTk((t) => t + 1)
+    refresh()
+  }
+  function reportError(e: unknown): void {
+    setError(errorMessage(e))
+    bump()
+  }
+
+  useEffect(function () {
+    if (!isOpen) return
+    refresh()
+    call<{ presets: PresetInfo[]; defaultId: string }>('taskboard.presets').then(function (r) {
+      setPresets(Array.isArray(r.presets) ? r.presets : [])
+      if (typeof r.defaultId === 'string' && r.defaultId !== '') setPresetDef(r.defaultId)
+    }).catch(() => {})
+    return ctx.interval(refresh, POLL_MS)
+  }, [isOpen])
+
+  useEffect(function () {
+    if (snap === null || snap.projects.length === 0) return
+    const found = snap.projects.some((p) => p.id === projId)
+    if (!found) setProjId(snap.projects[0].id)
+  }, [snap])
+
+  useEffect(function () {
+    setCatSel('')
+  }, [projId])
+
+  /** DSH-15：host 报告的最近结束 Worker 会话 → 刷新浏览器会话基线，让已结束会话
+   *  立刻回到侧栏工作区分组（dispose 即被从清单移除，不刷新要等页面重载） */
+  function noteEndedSessions(ids: unknown): void {
+    if (!Array.isArray(ids)) return
+    const fresh: string[] = []
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '' || endedSeen.current.has(id)) continue
+      endedSeen.current.add(id)
+      fresh.push(id)
+    }
+    if (fresh.length === 0) return
+    try { ctx.sessions?.refresh?.() } catch { /* 基线刷新失败静默：详情内查看会话还有回放兜底 */ }
+  }
+
+  useEffect(function () {
+    if (projId === '') return
+    call<{ enabled: boolean; active: number; ended?: string[] }>('taskboard.automation', { projectId: projId })
+      .then((r) => { setAuto({ en: r.enabled === true, ac: r.active || 0 }); noteEndedSessions(r.ended) })
+      .catch(() => {})
+  }, [projId, tk])
+
+  useEffect(function () {
+    if (detId === null) { setDetD(null); return }
+    let alive = true
+    call<TaskDetailData>('taskboard.task', { taskId: detId })
+      .then((r) => { if (alive) setDetD(normalizeDetail(r)) })
+      .catch(() => { if (alive) setDetD(null) })
+    return function () { alive = false }
+  }, [detId, tk])
+
+  useEffect(function () {
+    setEditOpen(false)
+  }, [detId])
+
+  // DSH-15：切换详情任务时收起会话回放查看器
+  useEffect(function () {
+    setSessId(null)
+  }, [detId])
+
+  // DSH-12：Esc 分层退出——一次按键只退一层。编辑器/Markdown 全屏与弹窗（TModal/EModal）
+  // 都在捕获阶段 stopPropagation 独占 Esc 并优先关自己，不会落到这里；能落到面板层说明
+  // 上层已清空，此时按「面板全屏 → 详情抽屉 → 看板浮层」从上往下退一层。IME 组合中的
+  // Esc（候选窗消键）忽略，避免中文输入时被误关。
+  useEffect(function () {
+    if (!isOpen) return
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key !== 'Escape') return
+      if (ev.isComposing || ev.keyCode === 229) return
+      if (fs) { setFs(false); return }
+      if (detId !== null) { setDetId(null); return }
+      setOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return function () { document.removeEventListener('keydown', onKey) }
+  }, [isOpen, fs, detId])
+
+  // ---- 派生数据（每次渲染重算的小看板，量级有限；保持纯函数便于阅读） ----
+  const projects = snap?.projects ?? []
+  const project = projects.find((p) => p.id === projId) ?? null
+  const categories = project !== null && Array.isArray(project.categories) ? project.categories : []
+  const categoryNames: Record<string, string> = {}
+  for (const c of categories) categoryNames[c.id] = c.name
+  const presetNames: Record<string, string> = {}
+  for (const p of presets) presetNames[p.id] = p.name
+  const projTasks = (snap?.tasks ?? []).filter((t) => t.projectId === projId)
+  const counts = countByCategory(projTasks, categoryNames)
+  // DSH-14：主任务/子任务关联派生数据（卡片角标 + 抽屉链接导航）
+  const { subtaskCounts, parentRefs } = buildTaskLinks(projTasks)
+  const effCat = (catSel !== '' && catSel !== UNCATEGORIZED && categoryNames[catSel] === undefined) ? '' : catSel
+  const tasks = projTasks.filter((t) => {
+    if (effCat === '') return true
+    if (effCat === UNCATEGORIZED) return t.categoryId === null || categoryNames[t.categoryId] === undefined
+    return t.categoryId === effCat
+  })
+  const defaultPresetName = presetNames[presetDef] ?? presetDef
+
+  function isFolded(status: string, count: number): boolean {
+    if (!(FOLD_STATUSES as string[]).includes(status)) return false
+    if (folds[status] !== undefined) return folds[status]
+    return count >= FOLD_THRESHOLD
+  }
+  function toggleFold(status: string, count: number): void {
+    setFolds(function (f) {
+      const next = { ...f }
+      next[status] = !isFolded(status, count)
+      return next
+    })
+  }
+
+  // ---- 动作：创建 / 编辑保存 / 分类管理 / 自动派工开关 / 项目默认模式 ----
+  function createTask(values: TaskFormValues): Promise<unknown> {
+    // 描述为空时省略键：host optStr('') 会抛 TASK_INVALID_INPUT（空描述应允许）
+    const payload: Record<string, unknown> = {
+      projectId: projId, title: values.title, priority: values.pri, startStatus: values.st,
+    }
+    if (values.desc !== '') payload.description = values.desc
+    if (values.catNew !== '') payload.newCategory = values.catNew
+    else if (values.catId !== '') payload.categoryId = values.catId
+    if (values.preId !== '') payload.presetId = values.preId
+    if (values.parentId !== '') payload.parentTaskId = values.parentId
+    // 返回 promise 给 TModal：成功关窗；失败保持打开并在弹窗内就地显示错误（弹窗遮罩会挡住顶部 .tb-err）
+    return call('taskboard.task.create', payload).then(function () { setModal(''); bump() })
+  }
+
+  function saveEdit(values: TaskEditValues): Promise<unknown> {
+    if (detD === null) return Promise.reject(new Error('任务详情已关闭，请重新打开后再编辑'))
+    return call('taskboard.task.update', {
+      taskId: detD.task.id, version: detD.task.version,
+      title: values.title, description: values.desc, priority: values.pri,
+      categoryId: values.catId === '' ? null : values.catId,
+      presetId: values.preId === '' ? null : values.preId,
+      parentTaskId: values.parentId === '' ? null : values.parentId,
+    }).then(function () { setEditOpen(false); bump() })
+  }
+
+  function categoryCreate(name: string): Promise<unknown> {
+    return call('taskboard.category.create', { projectId: projId, name }).then(bump)
+  }
+  function categoryRename(categoryId: string, name: string): Promise<unknown> {
+    return call('taskboard.category.rename', { projectId: projId, categoryId, name }).then(bump)
+  }
+  function categoryDelete(categoryId: string): Promise<unknown> {
+    return call('taskboard.category.delete', { projectId: projId, categoryId })
+      .then(function () { if (catSel === categoryId) setCatSel(''); bump() })
+  }
+
+  function toggleAutomation(): void {
+    call<{ enabled: boolean; active: number; ended?: string[] }>('taskboard.automation.set', { projectId: projId, enabled: !auto.en })
+      .then(function (r) { setAuto({ en: r.enabled === true, ac: r.active || 0 }); noteEndedSessions(r.ended); bump() })
+      .catch(reportError)
+  }
+
+  function setProjectPreset(presetId: string): void {
+    call('taskboard.project.preset', { projectId: projId, presetId }).then(bump).catch(reportError)
+  }
+
+  function openTask(taskId: string): void {
+    setDetId(taskId)
+    setError('')
+  }
+
+  if (!isOpen) return null
+
+  // ---- 头部控件 ----
+  const projectOptions = projects.length === 0
+    ? [{ value: '', label: '无工作区' }]
+    : projects.map((p) => ({ value: p.id, label: p.name }))
+  const modeSelector = projects.length > 0 && presets.length > 0 ? (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+      <span className="tb-sub">模式</span>
+      <Sel
+        value={(project !== null && project.presetId !== undefined && project.presetId !== '') ? project.presetId : presetDef}
+        options={presets.map((p) => ({ value: p.id, label: p.name }))}
+        onChange={setProjectPreset}
+      />
+    </span>
+  ) : null
+  const automationButton = projects.length > 0 ? (
+    <button className={auto.en ? 'tb-btn on' : 'tb-btn'} onClick={toggleAutomation}>
+      {auto.en ? '● 自动派工：开' : '○ 自动派工：关'}
+    </button>
+  ) : null
+
+  // ---- 看板列 / 侧栏 / 抽屉 / 弹窗 ----
+  const board = projects.length === 0 ? (
+    <div className="tb-empty">尚未发现 DSH 工作区。</div>
+  ) : (
+    <div className="tb-board">
+      {STATUS_ORDER.map(function (status) {
+        const columnTasks = tasks.filter((t) => t.status === status)
+        return (
+          <BoardColumn
+            key={status}
+            status={status}
+            tasks={columnTasks}
+            folded={isFolded(status, columnTasks.length)}
+            onToggleFold={() => toggleFold(status, columnTasks.length)}
+            onOpenTask={openTask}
+            categoryNames={categoryNames}
+            presetNames={presetNames}
+            parentRefs={parentRefs}
+            subtaskCounts={subtaskCounts}
+          />
+        )
+      })}
+    </div>
+  )
+
+  const sidebar = projects.length > 0 ? (
+    // key=projId：切换项目时重置侧栏内部的新建/重命名/确认删除状态（原 App 行为）
+    <CategorySidebar
+      key={projId}
+      totalCount={projTasks.length}
+      uncategorizedCount={counts.none}
+      categories={categories}
+      counts={counts}
+      selectedId={catSel}
+      onSelect={setCatSel}
+      onCreate={categoryCreate}
+      onRename={categoryRename}
+      onDelete={categoryDelete}
+      onActionError={reportError}
+    />
+  ) : null
+
+  let modalEl = null
+  if (modal === 'task') {
+    modalEl = (
+      <TModal
+        categories={categories}
+        presets={presets}
+        tasks={projTasks}
+        fixedParent={newParent}
+        followName={defaultPresetName}
+        onCancel={() => setModal('')}
+        onCreate={createTask}
+      />
+    )
+  } else if (editOpen && detD !== null) {
+    // DSH-12：编辑弹窗与创建同款全字段 —— 传入 cats/presets（分类、执行模式不再隐藏）
+    modalEl = (
+      <EModal
+        task={detD.task}
+        categories={categories}
+        presets={presets}
+        tasks={projTasks}
+        followName={defaultPresetName}
+        onCancel={() => setEditOpen(false)}
+        onSave={saveEdit}
+      />
+    )
+  } else if (sessId !== null) {
+    // DSH-15：会话回放查看器（已结束会话在主界面打不开时的内置兜底）
+    modalEl = <SModal sessionId={sessId} onClose={() => setSessId(null)} />
+  }
+
+  // 根浮层 portal 到 body（层级契约见 Portal.tsx：z:26，盖过 better-sidebar 25、让出 cordis 面板 30）。
+  // 六轮反馈：backdrop pointer-events:none 且无 onMouseDown 关闭——面板外点击全部穿透
+  // （点侧栏/主界面都直达下层），不再出现「点看板外把点击吞掉」的情况。
+  return (
+    <BodyPortal>
+      <div className="tb-backdrop">
+        <div className={fs ? 'tb-panel tb-full' : 'tb-panel'}>
+          <div className="tb-head">
+            <h2 className="tb-title" title={APP_TITLE}>{APP_NAME}</h2>
+            <span className="tb-sub">
+              {`${APP_SUB} · ${snap === null ? '…' : `${project !== null ? `${project.name} · ` : ''}${tasks.length} 个任务`}`}
+            </span>
+            <Sel value={projId} options={projectOptions} onChange={setProjId} />
+            <button className="tb-btn" onClick={() => openCreate()}>＋ 任务</button>
+            {modeSelector}
+            {automationButton}
+            <span className="tb-spacer" />
+            <button
+              className="tb-btn"
+              title={fs ? '还原窗口大小（Esc 退出全屏）' : '全屏显示（Esc 退出全屏）'}
+              onClick={() => setFs(!fs)}
+            >
+              <FullscreenIcon active={fs} />
+              {fs ? '还原' : '全屏'}
+            </button>
+            <button className="tb-btn" onClick={() => setOpen(false)}>关闭</button>
+          </div>
+          {error !== '' && <div className="tb-err">{error}</div>}
+          <div className="tb-layout">
+            {sidebar}
+            <div className="tb-main tb-scroll">{board}</div>
+          </div>
+          {detD !== null && (
+            <TaskDetail
+              detail={detD}
+              categories={categories}
+              presets={presets}
+              tasks={projTasks}
+              defaultPresetName={defaultPresetName}
+              sessions={ctx.sessions}
+              onClose={() => setDetId(null)}
+              onChanged={bump}
+              onActionError={reportError}
+              onEdit={() => setEditOpen(true)}
+              onOpenTask={openTask}
+              onAddSubtask={() => openCreate({ id: detD.task.id, identifier: detD.task.identifier, title: detD.task.title, status: detD.task.status })}
+              onReplay={(id) => setSessId(id)}
+              onBoardClose={() => setOpen(false)}
+            />
+          )}
+          {modalEl}
+        </div>
+      </div>
+    </BodyPortal>
+  )
+}

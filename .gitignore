@@ -1,0 +1,36 @@
+# ===== 不入库的插件包 =====
+packages/frontend-slides/
+packages/hello/
+packages/noiz-voice/
+packages/kosho-tunnel/
+
+# ===== 插件无关目录 =====
+# 语音/图像技能运行工作区（评测产物、音频、模型输出，与插件无关）
+voice/
+# 语音合成运行时产物（Kokoro 本地模型约 335MB、合成输出）
+voice-output/
+tts-output/
+# 任务验收截图（任务执行过程产物）
+.taskboard-dsh8-shots/
+.taskboard-*-shots/
+# 外部 skill 源码副本（skill 内容经 noiz-voice/frontend-slides 插件分发，不入库）
+noizai-skills/
+frontend-slides/
+
+# ===== 构建与依赖 =====
+# 依赖与 pnpm 本地 store 缓存
+node_modules/
+.pnpm-store/
+# 构建产物与增量缓存（最终 .dsh-plugin/client.js 随插件分发，入库）
+dist/
+.tmp/
+*.tsbuildinfo
+
+# ===== 环境与密钥 =====
+.env
+
+# ===== 系统与杂项 =====
+.DS_Store
+*.log
+__pycache__/
+*.pyc

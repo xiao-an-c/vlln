@@ -1,0 +1,25 @@
+{
+  "name": "dsh-mine",
+  "private": true,
+  "version": "0.1.0",
+  "description": "@vlln 的 dsh 插件 monorepo：每个 packages/* 是一个独立的官方 bundle 插件包（TypeScript 主语言）",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:node": "node scripts/build.mjs --node",
+    "build:client": "node scripts/build.mjs --client",
+    "check": "node scripts/build.mjs --check",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-client-runtime": "^0.1.0-rc.6",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.2.0",
+    "schemastery": "^3.18.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

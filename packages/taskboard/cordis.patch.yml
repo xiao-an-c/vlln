@@ -1,0 +1,6 @@
+# @vlln/dsh-plugin-taskboard bundle patch：把自己挂进 web 组合。
+# 行 name 必须是包名（client-modules 按 Loader entry 的包名扫描 dsh.client 声明）；
+# id 是本行在组合里的唯一标识。
+- insert:
+    - id: taskboard
+      name: '@vlln/dsh-plugin-taskboard'

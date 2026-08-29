@@ -1,0 +1,27 @@
+{
+  "name": "@vlln/dsh-plugin-vscode-open",
+  "version": "0.1.0",
+  "private": true,
+  "description": "会话头部 VSCode 打开按钮：用本机 VSCode 打开当前会话所属工作区文件夹",
+  "type": "module",
+  "main": "./.dsh-plugin/index.js",
+  "exports": {
+    ".": "./.dsh-plugin/index.js",
+    "./client": "./.dsh-plugin/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    ".dsh-plugin",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "license": "MIT"
+}

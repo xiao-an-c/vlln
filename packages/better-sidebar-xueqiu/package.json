@@ -1,0 +1,27 @@
+{
+  "name": "@vlln/dsh-plugin-better-sidebar-xueqiu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "雪球行情 better-sidebar 页签：左栏入口按钮 + 行情/热榜/搜索/快讯/K线详情 + 一键 Chrome 抓取登录 Cookie；宿主数据层带请求闸门/TTL 缓存/Cookie 自愈",
+  "type": "module",
+  "main": "./.dsh-plugin/index.js",
+  "exports": {
+    ".": "./.dsh-plugin/index.js",
+    "./client": "./.dsh-plugin/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    ".dsh-plugin",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "license": "MIT"
+}

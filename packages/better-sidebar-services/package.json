@@ -1,0 +1,27 @@
+{
+  "name": "@vlln/dsh-plugin-better-sidebar-services",
+  "version": "0.3.0",
+  "private": true,
+  "description": "服务启动器 better-sidebar 页签：自动扫描当前会话工作区发现 NodeJS/Java 服务（浅层，不扫依赖树）+ dsh.services.json 项目描述文件（复杂项目显式声明 + 按组一键启动），树形快捷方式一键启停 + 实时日志查看",
+  "type": "module",
+  "main": "./.dsh-plugin/index.js",
+  "exports": {
+    ".": "./.dsh-plugin/index.js",
+    "./client": "./.dsh-plugin/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    ".dsh-plugin",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "license": "MIT"
+}
