@@ -45,6 +45,10 @@ export interface TaskDomain {
   touch(t: Task): void
   addComment(task: Task, author: string, body: string, isSystem: boolean): Comment
   createTask(args: Record<string, unknown>): Record<string, unknown>
+  /** 规划助手起草（DSH-20）：强制 backlog 的任务创建 + 系统评论留痕，等待人类审批 */
+  draftTask(args: Record<string, unknown>): Record<string, unknown>
+  /** 规划助手改草稿（DSH-20）：CAS + 仅 backlog 可改；todo 后的修改权归人类/Worker 流程 */
+  draftUpdate(args: Record<string, unknown>): Record<string, unknown>
   taskUpdate(args: Record<string, unknown>): Record<string, unknown>
   taskDelete(args: Record<string, unknown>): Record<string, unknown>
   categoryCreate(args: Record<string, unknown>): Record<string, unknown>
@@ -54,6 +58,12 @@ export interface TaskDomain {
   humanComment(args: Record<string, unknown>): Record<string, unknown>
   listTasks(args: Record<string, unknown>): Record<string, unknown>
   taskDetail(args: Record<string, unknown>): Record<string, unknown>
+  /** 依赖序：是否存在未完成依赖子任务（自动派工过滤谓词） */
+  hasOpenSubtasks(taskId: string): boolean
+  /** 依赖闸门：仍有未完成子任务时抛 TASK_BLOCKED_BY_SUBTASKS（认领/提交验收前调用） */
+  guardDependencies(task: Task, verb: string): void
+  /** 关联上下文（自动派工指令用）：主任务 + 子任务清单 */
+  relatedOf(task: Task): { parent: Task | null; subtasks: Task[] }
 }
 
 /** 构建任务域（闭包持有 store 与 persist，各写操作完成后统一落盘） */
@@ -71,6 +81,43 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
   function relatedView(t: Task): RelatedTaskView {
     return { id: t.id, identifier: t.identifier, title: t.title, status: t.status }
   }
+
+  // ---- 依赖序（DSH-14 返工：子任务是依赖项，先执行子任务） ----
+  /** 依赖解除判定：done = 依赖已交付；canceled = 人类取消该依赖（同样不再阻塞） */
+  function dependencyResolved(t: Task): boolean {
+    return t.status === 'done' || t.status === 'canceled'
+  }
+  /** 某任务的全部子任务（父链接反向索引） */
+  function subtasksOf(taskId: string): Task[] {
+    return store.tasks.filter((t) => t.parentTaskId === taskId)
+  }
+  /** 未完成的依赖子任务：status 不是 done/canceled 的子任务，阻塞主任务的认领/提交验收/自动派工 */
+  function openSubtasksOf(taskId: string): Task[] {
+    return subtasksOf(taskId).filter((t) => !dependencyResolved(t))
+  }
+  /** 是否存在未完成依赖子任务（自动派工过滤谓词） */
+  function hasOpenSubtasks(taskId: string): boolean {
+    return openSubtasksOf(taskId).length > 0
+  }
+  /** 依赖进度视图：total = 子任务总数；done = 已解除依赖数（done+canceled）；open = 仍阻塞数 */
+  function subtaskProgress(taskId: string): { total: number; done: number; open: number } {
+    const subs = subtasksOf(taskId)
+    const done = subs.filter(dependencyResolved).length
+    return { total: subs.length, done, open: subs.length - done }
+  }
+  /** 关联上下文（自动派工指令用）：主任务 + 子任务清单 */
+  function relatedOf(task: Task): { parent: Task | null; subtasks: Task[] } {
+    const parent = task.parentTaskId != null ? store.tasks.find((t) => t.id === task.parentTaskId) ?? null : null
+    return { parent, subtasks: subtasksOf(task.id) }
+  }
+  /** 依赖闸门：仍有未完成子任务时拒绝（认领/提交验收），错误列出未完成依赖的编号 */
+  function guardDependencies(task: Task, verb: string): void {
+    const open = openSubtasksOf(task.id)
+    if (open.length === 0) return
+    const list = open.map((t) => t.identifier).join('、')
+    fail('TASK_BLOCKED_BY_SUBTASKS', `依赖未完成：${task.identifier} 有 ${open.length} 个未完成子任务（${list}）。子任务是依赖项，需先完成全部子任务（或由人类取消/解除关联）才能${verb}本任务。`)
+  }
+
   /**
    * 解析并校验 parentTaskId：主任务必须存在且属于同一项目；不得指向自己；
    * 沿主任务祖先链上溯检测环（visited 集合同时防御存量数据里可能存在的环）。
@@ -139,8 +186,10 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
   }
 
   // ---- 对外只读视图（裁掉内部字段，null 归一） ----
-  /** 对外只读任务视图：裁掉 store 内部形态差异，可选字段归一为 null */
+  /** 对外只读任务视图：裁掉 store 内部形态差异，可选字段归一为 null；
+   *  附带依赖进度（subtaskTotal/Done/Open，DSH-14 返工），看板卡片与模型工具共用同一数据源 */
   function publicTask(t: Task) {
+    const progress = subtaskProgress(t.id)
     return {
       id: t.id, identifier: t.identifier, projectId: t.projectId, title: t.title, description: t.description,
       status: t.status, priority: t.priority, labels: t.labels, version: t.version, claimedBy: t.claimedBy,
@@ -149,6 +198,9 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
       presetId: t.presetId ?? null,
       sessionId: t.sessionId ?? null,
       parentTaskId: t.parentTaskId ?? null,
+      subtaskTotal: progress.total,
+      subtaskDone: progress.done,
+      subtaskOpen: progress.open,
     }
   }
   /** 乐观版本 +1 并刷新 updatedAt（所有写操作的收口，CAS 的版本来源） */
@@ -196,6 +248,31 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
     store.tasks.push(task)
     persist()
     return { task: publicTask(task), categories: publicCats(project) }
+  }
+
+  // ---- 规划助手起草（DSH-20：规划阶段的模型落点；批准权仍在人类） ----
+  /** 起草任务：复用 createTask 但强制 startStatus='backlog'（规划助手不允许直接进 todo），附系统评论留痕 */
+  function draftTask(args: Record<string, unknown>) {
+    const created = createTask({ ...args, startStatus: 'backlog' })
+    const view = created.task as { id: string }
+    const task = findTask(store, view.id)
+    addComment(task, 'aido:planner', '由 AIDO 规划助手起草（backlog，等待人类审批后才会派工）。', true)
+    persist()
+    return created
+  }
+
+  /** 修改草稿：CAS + 仅 backlog 状态可改（approve 进入 todo 后，改权归人类编辑/Worker 流程） */
+  function draftUpdate(args: Record<string, unknown>) {
+    const task = casTask(args)
+    if (task.status !== 'backlog') {
+      fail('TASK_INVALID_TRANSITION', `${task.identifier} 已不是草稿（现为 ${task.status}）：规划助手只能修改 backlog 中的草稿，其余修改请在看板由人类操作`)
+    }
+    if (!applyFieldUpdate(task, args)) {
+      fail('TASK_INVALID_INPUT', 'nothing to update: pass title/description/priority/categoryId/parentTaskId')
+    }
+    touch(task)
+    persist()
+    return { task: publicTask(task) }
   }
 
   /** 单字段更新器：args 有该键才应用；返回是否发生了变更 */
@@ -362,23 +439,27 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
     }
     return offset
   }
-  /** 任务详情：任务 + 评论（去内部字段）+ parent/subtasks 双向链接视图 */
+  /** 任务详情：任务 + 评论（去内部字段）+ parent/subtasks 双向链接视图（子任务按依赖序排列） */
   function taskDetail(args: Record<string, unknown>) {
     const task = findTask(store, str(field(args, 'taskId', 'task_id'), 'task_id', 64))
     const comments = store.comments
       .filter((c) => c.taskId === task.id)
       .map((c) => ({ author: c.author, body: c.body, system: c.system === true, at: c.at }))
-    // DSH-14：双向链接视图——parent（子任务反向发现主任务）+ subtasks（主任务列出全部子任务）
+    // DSH-14：双向链接视图——parent（子任务反向发现主任务）+ subtasks（主任务列出全部子任务）。
+    // DSH-14 返工：子任务按依赖序排列——未完成的依赖排前（先执行子任务），已解除依赖（done/canceled）沉底。
     const parent = task.parentTaskId != null ? store.tasks.find((t) => t.id === task.parentTaskId) : undefined
-    const subtasks = store.tasks.filter((t) => t.parentTaskId === task.id)
+    const subtasks = subtasksOf(task.id)
+      .slice()
+      .sort((a, b) => Number(dependencyResolved(a)) - Number(dependencyResolved(b)))
     return { task: publicTask(task), parent: parent !== undefined ? relatedView(parent) : null, subtasks: subtasks.map(relatedView), comments }
   }
 
   return {
     normCategories, findCat, publicCats, uniqueCatName,
     makeCat, resolveCategoryId, publicTask, touch, addComment,
-    createTask, taskUpdate, taskDelete,
+    createTask, draftTask, draftUpdate, taskUpdate, taskDelete,
     categoryCreate, categoryRename, categoryDelete,
     humanTransition, humanComment, listTasks, taskDetail,
+    hasOpenSubtasks, guardDependencies, relatedOf,
   }
 }

@@ -10,6 +10,8 @@
 //   - 五轮反馈：全屏层经 BodyPortal 挂到 document.body（z:28），压过 better-sidebar(z:25)、
 //     不被 shell.overlay 外层 overlayLayer(z:20) 的 stacking context 困住（层级契约见 Portal.tsx）。
 // 纯受控组件：值与变更全部由调用方持有（value/onChange）。
+// DSH-19：clearable = 行内右上角（⛶ 左侧）显示 × 清空按钮，内容非空才出现，点击 onChange('')
+//   一键清空（调用方的 onChange 链路同步移除草稿）；仅行内显示，全屏无此按钮。
 import { useState, useRef, useEffect } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { MdView } from './MdView'
@@ -32,6 +34,14 @@ function ShrinkIcon() {
   )
 }
 
+function ClearIcon() {
+  return (
+    <svg width={11} height={11} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 export function MdEditor(props: {
   value: string
   onChange: (value: string) => void
@@ -42,8 +52,10 @@ export function MdEditor(props: {
   title?: string
   submitLabel?: string
   autoFocus?: boolean
+  /** DSH-19：内容非空时显示 × 清空按钮（点击清空；草稿由调用方 onChange('') 链路同步移除） */
+  clearable?: boolean
 }) {
-  const { value, onChange, onSubmit, rows = 4, maxLength, placeholder = '支持 Markdown', title, submitLabel, autoFocus = false } = props
+  const { value, onChange, onSubmit, rows = 4, maxLength, placeholder = '支持 Markdown', title, submitLabel, autoFocus = false, clearable = false } = props
   const [full, setFull] = useState(false)
   const [error, setError] = useState('')
   const hasSubmit = typeof onSubmit === 'function'
@@ -89,11 +101,12 @@ export function MdEditor(props: {
     onChange(next)
   }
 
-  // 行内与全屏共用同一受控 textarea 形态；全屏强制聚焦
+  // 行内与全屏共用同一受控 textarea 形态；全屏强制聚焦。
+  // clearable 时加 tb-mde-ta-clr（行内右侧留出 ×+⛶ 两个悬浮按钮的空当；全屏无 × ，该类无匹配规则不生效）
   function renderTextarea(autoFocusNow: boolean) {
     return (
       <textarea
-        className="tb-mde-ta"
+        className={clearable ? 'tb-mde-ta tb-mde-ta-clr' : 'tb-mde-ta'}
         value={value}
         placeholder={placeholder}
         maxLength={maxLength}
@@ -109,6 +122,11 @@ export function MdEditor(props: {
   const inline = (
     <div className="tb-mde">
       {renderTextarea(autoFocus)}
+      {clearable && value !== '' && (
+        <button type="button" className="tb-mde-clr" title="清空内容" aria-label="清空内容" onClick={() => onChange('')}>
+          <ClearIcon />
+        </button>
+      )}
       <button type="button" className="tb-mde-fs" title="全屏输入" aria-label="全屏输入" onClick={() => setFull(true)}>
         <ExpandIcon />
       </button>

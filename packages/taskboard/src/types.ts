@@ -12,9 +12,16 @@ export interface WebServerFace {
     handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
   }): () => void
 }
+/** 工具定义的展示面（官方 presenter 链路的最小读取面，apiproxy viewFor 同款） */
+export interface ToolDefFace {
+  presentCall?(args: unknown): unknown
+  presentResult?(args: unknown, result: unknown): unknown
+}
 /** tools 服务最小类型面（静态路径无 defineTool 守卫，直接注册 plain spec） */
 export interface ToolsFace {
   register(definition: Record<string, unknown>): () => void
+  /** 按名取工具定义（无 scope = 全局视图，官方展示链路用）；服务不支持或未知工具返回 undefined */
+  get?(name: string, scope?: unknown): ToolDefFace | undefined
 }
 /** fs 服务最小类型面（与动态插件 ctx.get('fs') 相同） */
 export interface FsFace {
@@ -27,7 +34,14 @@ export interface HostFace {
   logger?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void }
   webServer: WebServerFace
   tools: ToolsFace
-  agents?: { create(opts: Record<string, unknown>): Promise<{ dispose(): void; agent: WorkerAgentFace }> }
+  /** 自动派工：创建全新 Worker 会话；DSH-21 起打回返工优先走 resume 续聊（宿主过旧无 resume 时回落 create） */
+  agents?: {
+    create(opts: Record<string, unknown>): Promise<{ dispose(): void; agent: WorkerAgentFace }>
+    /** DSH-21：在已持久化会话上恢复 Agent（完整历史回载），打回/重开后的返工派工续聊用 */
+    resume?(opts: ResumeWorkerOptions): Promise<{ dispose(): void; agent: WorkerAgentFace }>
+    /** DSH-21 v3 填入对话：取 live Agent（会话被人类在主界面打开时非空）——返工指令直接投进打开的对话 */
+    get?(id: string): WorkerAgentFace | undefined
+  }
   agentDefaultModel?: { currentSelection(): { provider?: string; model?: string; reasoningEffort?: string } | null | undefined }
   sandboxPolicy?: { workspaceRoot?: string }
   /** DSH 工作区注册表（resolveByPath/attachSession 用于把 Worker 会话挂进对应分组） */
@@ -55,6 +69,8 @@ export interface HostFace {
   /** 注册可回收副作用：返回值是可选的 disposer（cleanup 在插件停止/更新时执行） */
   effect(fn: () => void | (() => void), label?: string): void
   interval(fn: () => void, ms: number): () => void
+  /** Cordis 事件订阅（ctx.on；AIDO 对话的 session/event 流式回读用）。缺失时聊天只发不收。 */
+  on?(event: string, fn: (...args: never[]) => unknown): () => void
 }
 /** Workspace.attachSession 的最小类型面（resolveByPath 返回值） */
 export interface WorkspaceAttachFace {
@@ -66,6 +82,14 @@ export interface WorkerAgentFace {
   whenIdle(): Promise<void>
   /** Worker 背后的会话对象（sessionTitle.rename 用；由运行时提供） */
   session?: unknown
+}
+/** DSH-21：agents.resume 的最小入参面（在已持久化会话上恢复 Agent，打回返工续聊用）。
+ *  setup 与 create 的语义一致（恢复期组合全新作用域：挂预设 + 钉模型选择）；
+ *  agentOptions 复用 AgentOptions 的 provider/model 子集。 */
+export interface ResumeWorkerOptions {
+  resumeSessionId: string
+  agentOptions?: { provider: string; model: string }
+  setup?(agentCtx: never): unknown
 }
 
 // ---- 任务域实体 ----
@@ -123,6 +147,16 @@ export const AUTO_INTERVAL_MS = 10000
 export const AUTO_MAX_PER_WORKSPACE = 1
 /** 自动派工 Worker 会话 id / claimedBy 的统一前缀（识别与僵尸认领回收的依据） */
 export const AUTO_CLAIM_PREFIX = 'taskboard-auto-'
+/** AIDO 对话会话 id 前缀（每个项目一个常驻对话会话；与 Worker 会话、人类会话互不混淆） */
+export const CHAT_SESSION_PREFIX = 'aido-chat-'
+/** 对话 feed 每项目保留的最大条数（超出裁掉最旧；client 以 since 增量拉取） */
+export const CHAT_FEED_MAX = 800
+/** 对话 feed 落盘文件路径（相对 sandbox 工作区根，fs 服务解析；DSH-20 会话重开不丢） */
+export const CHAT_STORE_PATH = '.dsh/taskboard-chat.json'
+/** 对话 feed 落盘扫描周期（dirty 才写，叠住 delta 突发；DSH-20） */
+export const CHAT_SAVE_INTERVAL_MS = 1000
+/** 工具 call↔result 配对缓存上限（官方 presentResult 需要回查 call 参数） */
+export const CHAT_RECENT_CALLS_CAP = 256
 /** Worker 执行模式兜底 id（agentPresets 中的 standard） */
 export const WORKER_PRESET = 'standard'
 /** 人类专属权威状态迁移表（approve/accept/return/unblock/cancel/reopen；模型工具刻意不提供） */

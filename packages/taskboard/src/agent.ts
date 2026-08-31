@@ -1,7 +1,8 @@
 // @vlln/dsh-plugin-taskboard agent 侧任务操作（模型工具的执行体）。
 // 权威分离：模型只能 claim/comment/submit_review/block/release_claim；全部走 CAS 乐观版本
 // （casTask：expected_version 不一致即 TASK_STALE_VERSION 要求重读），且只能操作自己认领的
-// in_progress 任务（TASK_FOREIGN_CLAIM）。
+// in_progress 任务（TASK_FOREIGN_CLAIM）。DSH-14 返工：子任务是依赖项——claim/submit_review
+// 在存在未完成依赖子任务时以 TASK_BLOCKED_BY_SUBTASKS 拒绝（先执行子任务）。
 import { fail, str, version, field } from './validate'
 import { findTask } from './store'
 import type { Task, TaskStore } from './types'
@@ -61,6 +62,8 @@ export function createAgentOps({ store, persist, domain }: { store: TaskStore; p
     const task = casTask(args)
     if (task.status !== 'todo') fail('TASK_INVALID_TRANSITION', `only todo tasks can be claimed; ${task.identifier} is ${task.status}`)
     if (task.claimedBy !== null) fail('TASK_ALREADY_CLAIMED', `${task.identifier} is already claimed by ${task.claimedBy}`)
+    // DSH-14 返工：子任务是依赖项——未完成依赖子任务时拒绝认领（先执行子任务）
+    domain.guardDependencies(task, '认领')
     task.status = 'in_progress'
     task.claimedBy = actor
     // DSH-10：记录认领会话 id（详情抽屉「打开会话」入口）；claimedBy 在交验收后清空，此字段保留
@@ -76,6 +79,8 @@ export function createAgentOps({ store, persist, domain }: { store: TaskStore; p
     const verification = str(args.verification, 'verification', 20000)
     const result = str(field(args, 'resultComment', 'result_comment'), 'result_comment', 20000)
     requireOwnInProgress(task, actor, 'submit_review')
+    // DSH-14 返工：依赖未全部解除（done/canceled）时主任务不能提交验收
+    domain.guardDependencies(task, '提交验收')
     task.status = 'in_review'
     task.reviewResult = verification
     task.claimedBy = null

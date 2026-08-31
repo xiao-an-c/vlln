@@ -7,11 +7,13 @@
 // DSH-8 优化：看板可全屏（头部 ⛶）、抽屉可加宽、Markdown 渲染、body 级 Portal 浮动窗口语义；
 // DSH-12 优化：更名 AIDO、done/canceled 列折叠、Esc 分层退出（全屏 → 抽屉 → 关板，一次一层）。
 // DSH-14 优化：任务关联（子任务 ↔ 主任务，Obsidian 式双向链接）—— 关联派生数据（卡片角标）、
-// 抽屉双向链接区（主任务/子任务互访）、新建/编辑弹窗与抽屉的主任务选择、从父任务新建子任务。
+// 抽屉双向链接区（主任务/子任务互访）、新建/编辑弹窗与抽屉的主任务选择、从父任务新建子任务；
+// 返工补依赖序：子任务是依赖项——快照归一带依赖进度，卡片 ⛔ 依赖未完成角标，抽屉依赖告警横幅。
 // DSH-15 优化：会话结束可见——host 报告的最近结束 Worker 会话触发浏览器会话基线刷新（侧栏
 // 立即恢复显示）；详情抽屉「查看会话」打不开时挂内置会话回放查看器（SModal）。
 import { useEffect, useRef, useState } from 'react'
 import { call } from '../rpc'
+import { newTaskDraftPrefix } from '../draft'
 import { errorMessage } from '../util'
 import { APP_NAME, APP_SUB, APP_TITLE, STATUS_ORDER, FOLD_STATUSES, FOLD_THRESHOLD, setOpen, useOpen } from '../state'
 import { Sel } from './Sel'
@@ -20,6 +22,7 @@ import { EModal } from './EModal'
 import { SModal } from './SModal'
 import { BoardColumn } from './BoardColumn'
 import { CategorySidebar } from './CategorySidebar'
+import { ChatPanel } from './ChatPanel'
 import { TaskDetail, type SessionsFace } from './TaskDetail'
 import { BodyPortal } from './Portal'
 import { descendantIdsOf } from '../util'
@@ -88,10 +91,24 @@ function buildTaskLinks(tasks: PublicTask[]): {
 function normalizeDetail(detail: TaskDetailData): TaskDetailData {
   return {
     ...detail,
-    task: { ...detail.task, parentTaskId: detail.task.parentTaskId ?? null },
+    task: normalizeTask(detail.task),
     parent: detail.parent ?? null,
     subtasks: Array.isArray(detail.subtasks) ? detail.subtasks : [],
     comments: Array.isArray(detail.comments) ? detail.comments : [],
+  }
+}
+
+/**
+ * DSH-14 依赖序：任务视图归一 —— parentTaskId null 归一 + 依赖进度缺省 0
+ * （旧 host 快照无 subtaskTotal/Done/Open 字段的混合窗口按 0 处理，渲染端再 ?? 0 双保险）。
+ */
+function normalizeTask(t: PublicTask): PublicTask {
+  return {
+    ...t,
+    parentTaskId: t.parentTaskId ?? null,
+    subtaskTotal: t.subtaskTotal ?? 0,
+    subtaskDone: t.subtaskDone ?? 0,
+    subtaskOpen: t.subtaskOpen ?? 0,
   }
 }
 
@@ -102,6 +119,10 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const [catSel, setCatSel] = useState('')
   const [error, setError] = useState('')
   const [modal, setModal] = useState<'' | 'task'>('')
+  // AIDO 对话：看板右栏聊天面板开关（绑定当前选中项目）
+  const [chatOpen, setChatOpen] = useState(false)
+  // 新建弹窗重挂计数：对话「变成任务」预填草稿后强制 TModal 重读草稿（弹窗已开时也生效）
+  const [modalNonce, setModalNonce] = useState(0)
   // DSH-14：从父任务抽屉「＋ 新建子任务」进入时固定的新任务主任务（null = 头部「＋ 任务」普通入口）
   const [newParent, setNewParent] = useState<RelatedTaskInfo | null>(null)
   const [auto, setAuto] = useState({ en: false, ac: 0 })
@@ -118,16 +139,29 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const [folds, setFolds] = useState<Record<string, boolean>>({})
   // DSH-15：已处理过的「最近结束会话」去重（避免同一会话反复触发基线刷新）
   const endedSeen = useRef<Set<string>>(new Set())
+  // 对话「变成任务」的预填内容（null = 普通新建；仅作用于下一次打开的 TModal）
+  const [chatPrefill, setChatPrefill] = useState<{ title: string; desc: string } | null>(null)
 
   /** 打开新建任务弹窗（parent 非空 = 从父任务抽屉进入，主任务固定不可改） */
   function openCreate(parent: RelatedTaskInfo | null = null): void {
     setNewParent(parent)
+    setChatPrefill(null)
+    setModal('task')
+  }
+
+  /** AIDO 对话「变成任务」：建议预填进当前项目的新建弹窗（prefill prop + bump nonce 强制重挂） */
+  function composeTaskFromChat(title: string, desc: string): void {
+    setChatPrefill({ title, desc })
+    setNewParent(null)
+    setModalNonce((n) => n + 1)
     setModal('task')
   }
 
   // ---- 数据获取：快照轮询 / 自动化状态 / 任务详情（全部依赖 isOpen 与 tk） ----
   function refresh(): void {
-    call<Snapshot>('taskboard.snapshot').then(setSnap).catch(() => {})
+    call<Snapshot>('taskboard.snapshot')
+      .then((s) => setSnap({ ...s, tasks: Array.isArray(s.tasks) ? s.tasks.map(normalizeTask) : [] }))
+      .catch(() => {})
   }
   function bump(): void {
     setTk((t) => t + 1)
@@ -259,7 +293,7 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
     if (values.preId !== '') payload.presetId = values.preId
     if (values.parentId !== '') payload.parentTaskId = values.parentId
     // 返回 promise 给 TModal：成功关窗；失败保持打开并在弹窗内就地显示错误（弹窗遮罩会挡住顶部 .tb-err）
-    return call('taskboard.task.create', payload).then(function () { setModal(''); bump() })
+    return call('taskboard.task.create', payload).then(function () { setModal(''); setChatPrefill(null); bump() })
   }
 
   function saveEdit(values: TaskEditValues): Promise<unknown> {
@@ -365,14 +399,21 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
 
   let modalEl = null
   if (modal === 'task') {
+    // DSH-19：新建草稿作用域 = 项目（从父任务「＋ 新建子任务」进入时再按父任务区分）；
+    // key = 作用域键 + nonce：弹窗开着时切项目/切上下文 → 重挂并恢复对应作用域的草稿；
+    // 对话「变成任务」预填后 bump nonce 强制重挂重读 prefill（draftKey 本身保持纯净作用域）
+    const taskDraftKey = newTaskDraftPrefix(projId, newParent !== null ? newParent.id : null)
     modalEl = (
       <TModal
+        key={`${taskDraftKey}#${modalNonce}`}
+        draftKey={taskDraftKey}
+        prefill={chatPrefill}
         categories={categories}
         presets={presets}
         tasks={projTasks}
         fixedParent={newParent}
         followName={defaultPresetName}
-        onCancel={() => setModal('')}
+        onCancel={() => { setModal(''); setChatPrefill(null) }}
         onCreate={createTask}
       />
     )
@@ -408,6 +449,15 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
             </span>
             <Sel value={projId} options={projectOptions} onChange={setProjId} />
             <button className="tb-btn" onClick={() => openCreate()}>＋ 任务</button>
+            {projects.length > 0 && (
+              <button
+                className={chatOpen ? 'tb-btn on' : 'tb-btn'}
+                title={chatOpen ? '收起规划助手' : '打开规划助手（绑定当前项目；只研究规划，不执行工作）'}
+                onClick={() => setChatOpen(!chatOpen)}
+              >
+                {chatOpen ? '● 对话：开' : '○ 对话'}
+              </button>
+            )}
             {modeSelector}
             {automationButton}
             <span className="tb-spacer" />
@@ -425,6 +475,14 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
           <div className="tb-layout">
             {sidebar}
             <div className="tb-main tb-scroll">{board}</div>
+            {chatOpen && project !== null && (
+              <ChatPanel
+                ctx={ctx}
+                projectId={projId}
+                projectName={project.name}
+                onComposeTask={composeTaskFromChat}
+              />
+            )}
           </div>
           {detD !== null && (
             <TaskDetail

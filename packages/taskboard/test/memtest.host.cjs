@@ -37,7 +37,7 @@ function bundleToTmp(entry, outfile) {
 }
 
 const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-host-test-'))
-const OUT = { rpc: bundleToTmp('rpc.ts', path.join(tmpdir, 'host-rpc.cjs')), domain: bundleToTmp('domain.ts', path.join(tmpdir, 'host-domain.cjs')), agent: bundleToTmp('agent.ts', path.join(tmpdir, 'host-agent.cjs')), sessionview: bundleToTmp('sessionview.ts', path.join(tmpdir, 'host-sessionview.cjs')) }
+const OUT = { rpc: bundleToTmp('rpc.ts', path.join(tmpdir, 'host-rpc.cjs')), domain: bundleToTmp('domain.ts', path.join(tmpdir, 'host-domain.cjs')), agent: bundleToTmp('agent.ts', path.join(tmpdir, 'host-agent.cjs')), sessionview: bundleToTmp('sessionview.ts', path.join(tmpdir, 'host-sessionview.cjs')), auto: bundleToTmp('auto.ts', path.join(tmpdir, 'host-auto.cjs')), chat: bundleToTmp('chat.ts', path.join(tmpdir, 'host-chat.cjs')), planner: bundleToTmp('planner.ts', path.join(tmpdir, 'host-planner.cjs')), tools: bundleToTmp('tools.ts', path.join(tmpdir, 'host-tools.cjs')) }
 const { createRpcHandler } = require(OUT.rpc)
 const { createSessionView, shapeTranscript } = require(OUT.sessionview)
 
@@ -264,6 +264,310 @@ async function rpc(method, args) {
   check('子任务自动解除关联（回到顶层，任务保留）', store.tasks.find((t) => t.id === childA.id)?.parentTaskId === null
     && store.tasks.find((t) => t.id === grand.id)?.parentTaskId === null)
 
+  // ---- DSH-14 返工：依赖序（子任务是依赖项，先执行子任务）----
+  // 依赖解除判定：done = 依赖已交付；canceled = 人类取消依赖；其余状态阻塞主任务的认领/提交验收/派工
+  r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '主任务：依赖序验证', startStatus: 'todo' })
+  const depParent = r.body.data.task
+  r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '依赖B（先建，已完成）', startStatus: 'todo', parentTaskId: depParent.id })
+  const depDone = r.body.data.task
+  r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '依赖A（后建，未完成）', startStatus: 'todo', parentTaskId: depParent.id })
+  const depOpen = r.body.data.task
+  store.tasks.find((t) => t.id === depDone.id).status = 'done' // fixture：直接置 done（真实路径走人工验收）
+
+  r = await rpc('taskboard.snapshot', {})
+  const snapDep = r.body.data.tasks.find((t) => t.id === depParent.id)
+  check('快照携带依赖进度 subtaskTotal/Done/Open', snapDep.subtaskTotal === 2 && snapDep.subtaskDone === 1 && snapDep.subtaskOpen === 1)
+  check('子任务自身依赖进度为 0', r.body.data.tasks.find((t) => t.id === depOpen.id).subtaskOpen === 0)
+
+  r = await rpc('taskboard.task', { taskId: depParent.id })
+  check('详情：子任务按依赖序排列（未完成排前）', r.body.data.subtasks.length === 2 && r.body.data.subtasks[0].id === depOpen.id && r.body.data.subtasks[1].id === depDone.id)
+
+  let depErr = 'no'
+  try { agentOps.agentClaim({ task_id: depParent.id, expected_version: depParent.version }, { agent: { id: 'taskboard-auto-dep' } }) } catch (e) { depErr = e }
+  check('依赖未完成时认领被拒 TASK_BLOCKED_BY_SUBTASKS', depErr.code === 'TASK_BLOCKED_BY_SUBTASKS' && depErr.message.includes(depOpen.identifier))
+  check('认领被拒不消耗乐观版本', store.tasks.find((t) => t.id === depParent.id).version === depParent.version)
+
+  store.tasks.find((t) => t.id === depOpen.id).status = 'canceled' // 人类取消该依赖
+  const depClaim = agentOps.agentClaim({ task_id: depParent.id, expected_version: depParent.version }, { agent: { id: 'taskboard-auto-dep' } })
+  check('依赖全部解除（done/canceled）后认领成功', depClaim.task.status === 'in_progress' && depClaim.task.claimedBy === 'taskboard-auto-dep')
+  const depSubmit = agentOps.agentSubmitReview({ task_id: depParent.id, expected_version: depClaim.task.version, verification: '证据', result_comment: '完成' }, { agent: { id: 'taskboard-auto-dep' } })
+  check('无未完成依赖时提交验收成功', depSubmit.task.status === 'in_review')
+
+  r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '依赖C（提交前新增）', startStatus: 'todo', parentTaskId: depParent.id })
+  const depLate = r.body.data.task
+  store.tasks.find((t) => t.id === depParent.id).status = 'in_progress' // fixture：人类把验收退回进行中
+  store.tasks.find((t) => t.id === depParent.id).claimedBy = 'taskboard-auto-dep' // fixture：认领同步还原（submit 已清空）
+  depErr = 'no'
+  try { agentOps.agentSubmitReview({ task_id: depParent.id, expected_version: depSubmit.task.version, verification: '证据', result_comment: '完成' }, { agent: { id: 'taskboard-auto-dep' } }) } catch (e) { depErr = e }
+  check('新增未完成依赖后提交验收被拒 TASK_BLOCKED_BY_SUBTASKS', depErr.code === 'TASK_BLOCKED_BY_SUBTASKS')
+  store.tasks.find((t) => t.id === depLate.id).status = 'in_review' // fixture：退出派工候选池，保证后续断言确定性
+
+  // 自动派工依赖序：pickAutoEligibleTask 跳过有未完成依赖的主任务
+  const { pickAutoEligibleTask, buildInstruction, buildLinksSection, createScheduler, buildReworkInstruction, collectReviewFeedback } = require(OUT.auto)
+  const fixtureTask = (id, identifier, createdAt, extra = {}) => ({
+    id, identifier, projectId: 'ws-1', title: `t-${identifier}`, description: '', status: 'todo', priority: 'medium',
+    labels: [], version: 1, claimedBy: null, reviewResult: '', createdAt, updatedAt: createdAt,
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null, ...extra,
+  })
+  store.tasks.push(
+    fixtureTask('task-dep-p', 'DSH-DP', '2026-08-29T00:00:00.000Z'),
+    fixtureTask('task-dep-s', 'DSH-DS', '2026-08-29T00:01:00.000Z', { parentTaskId: 'task-dep-p' }),
+    fixtureTask('task-dep-f', 'DSH-DF', '2026-08-29T00:02:00.000Z'),
+  )
+  const hasOpenSub = (id) => domain.hasOpenSubtasks(id)
+  const picked = () => pickAutoEligibleTask('ws-1', store.tasks, hasOpenSub)?.id
+  check('派工依赖序：未完成的依赖子任务本身最先被派工（先执行子任务）', picked() === 'task-dep-s')
+  check('派工依赖序：有未完成依赖的主任务不进候选', picked() !== 'task-dep-p')
+  store.tasks.find((t) => t.id === 'task-dep-s').status = 'done'
+  check('依赖解除后主任务恢复派工资格（仍取最早）', picked() === 'task-dep-p')
+  check("派工依赖序：canceled 依赖同样解除阻塞（对照 'none' 顶层过滤不受影响）",
+    domain.listTasks({ project_id: 'ws-1', parent_id: depParent.id }).total === 3)
+
+  const depBlockedTask = store.tasks.find((t) => t.id === 'task-dep-p')
+  const instr = buildInstruction({ ...depBlockedTask, status: 'todo' }, '/tmp', domain.relatedOf(depBlockedTask))
+  check('派工指令：依赖未完成时包含依赖序提示与子任务清单',
+    instr.includes('关联上下文') && instr.includes('子任务（依赖项，共 1 个）') && instr.includes('DSH-DS［已完成］') && instr.includes('先完成它们'))
+  const instrParent = buildInstruction({ ...depBlockedTask, parentTaskId: 'task-dep-x' }, '/tmp', { parent: { id: 'task-dep-x', identifier: 'DSH-DX', title: '上层主任务', status: 'todo' }, subtasks: [] })
+  check('派工指令：子任务反向带出主任务归属', instrParent.includes('- 主任务: DSH-DX 上层主任务') && !instrParent.includes('依赖项'))
+  check('派工指令：无关联任务时不追加关联上下文段', !buildInstruction(depBlockedTask, '/tmp', { parent: null, subtasks: [] }).includes('关联上下文'))
+  check('buildLinksSection：空上下文输出空行数组', buildLinksSection({ parent: null, subtasks: [] }).length === 0)
+
+  // ---- DSH-21：打回返工续聊（resume 原会话，上下文不丢）----
+  {
+    // 纯函数：collectReviewFeedback —— 取上一 Worker 会话最后一次发言之后的评论（含系统留痕）
+    const mkCmt = (id, author, body, system = false) => ({ id, taskId: 'task-rw', author, body, system, at: `2026-08-30T00:00:0${id}Z` })
+    const cmts = [
+      mkCmt('1', 'human:web-client', '早期评论'),
+      mkCmt('2', 'taskboard-auto-prev', '上一轮完成'), // Worker 最后一次发言（提交验收的 result 评论）
+      mkCmt('3', 'human:web-client', '边界处理错了'),
+      mkCmt('4', 'human:web-client', '另外 XX 也修一下'),
+      mkCmt('5', 'human:web-client', '打回原因：验收不通过', true),
+    ]
+    check('DSH-21 feedback：取上一会话最后一次发言之后的评论（正序、含系统留痕）',
+      JSON.stringify(collectReviewFeedback(cmts, 'taskboard-auto-prev').map((c) => c.id)) === '["3","4","5"]')
+    check('DSH-21 feedback：找不到上一会话发言（被裁剪）回落人类评论',
+      JSON.stringify(collectReviewFeedback(cmts.filter((c) => c.id !== '2'), 'taskboard-auto-prev').map((c) => c.id)) === '["1","3","4","5"]')
+    check('DSH-21 feedback：无会话 id（null）同样回落人类评论',
+      collectReviewFeedback(cmts, null).length === 4 && collectReviewFeedback(cmts, null).every((c) => c.author === 'human:web-client'))
+    check('DSH-21 feedback：反馈上限 10 条（取最近）',
+      collectReviewFeedback(Array.from({ length: 30 }, (_, i) => mkCmt(String(i), 'human:web-client', `c${i}`)), null).length === 10)
+
+    // 返工指令：带任务坐标 + 反馈 + 增量要求，不含完整任务书
+    const rwTask = fixtureTask('task-rwi', 'DSH-RI', '2026-08-30T05:00:00.000Z')
+    const rwi = buildReworkInstruction(rwTask, '/tmp/rw', [
+      { author: 'human:web-client', body: '边界错了' },
+      { author: 'human:web-client', body: '打回原因：验收不通过', system: true },
+    ])
+    check('DSH-21 返工指令：任务坐标/反馈/系统标记/增量要求齐备且非完整任务书',
+      rwi.includes(`task_id（认领与提交必须用这个 opaque id）: ${rwTask.id}`)
+      && rwi.includes('- [human:web-client] 边界错了')
+      && rwi.includes('（系统）') && rwi.includes('继续返工') && rwi.includes('不要重新读取大量文件')
+      && !rwi.startsWith('你是 AIDO 自动化 Worker'))
+    check('DSH-21 返工指令：无反馈时提示 taskboard_get 自查',
+      buildReworkInstruction(rwTask, '/tmp/rw', []).includes('没有附带评论'))
+
+    // 调度器级：打回任务 → resume 续聊；resume 失败/首派/宿主无 resume → create 回落
+    const makeAgentsDouble = (opts = {}) => {
+      const rec = { created: [], resumed: [], followups: [], liveFollowups: [], disposed: 0, setups: 0 }
+      const agentOf = () => ({ followup(m) { rec.followups.push(m) }, whenIdle: async () => {} })
+      const liveAgent = opts.liveAgentId !== undefined
+        ? { followup(m) { rec.liveFollowups.push(m) }, whenIdle: async () => {} }
+        : undefined
+      let resumeFailLeft = opts.resumeFails ? (opts.resumeFailTimes ?? Infinity) : 0
+      const runSetup = async (setup) => { if (typeof setup === 'function') { rec.setups++; await setup({ on() {} }) } }
+      const double = {
+        rec,
+        // DSH-21 v3 填入对话：宿主 agents 服务按 id 取 live Agent
+        get(id) { return opts.liveAgentId !== undefined && id === opts.liveAgentId ? liveAgent : undefined },
+        async create(o) {
+          rec.created.push({ sessionId: o.sessionId, meta: o.meta, agentOptions: o.agentOptions })
+          await runSetup(o.setup)
+          return { dispose() { rec.disposed++ }, agent: agentOf() }
+        },
+        async resume(o) {
+          rec.resumed.push({ resumeSessionId: o.resumeSessionId, agentOptions: o.agentOptions })
+          if (resumeFailLeft > 0) { resumeFailLeft--; throw new Error(opts.resumeErrorMessage ?? 'persisted session gone') }
+          await runSetup(o.setup)
+          return { dispose() { rec.disposed++ }, agent: agentOf() }
+        },
+      }
+      if (opts.noResume) delete double.resume
+      return double
+    }
+    const makeRwScheduler = (tasks, comments, agentsDouble, opts = {}) => {
+      const rwStore = {
+        projects: [{ id: 'ws-rw', key: 'RW', name: 'rw', path: '/tmp/rw', workspaceId: 'rw', categories: [], createdAt: '' }],
+        tasks, comments, seq: {}, automation: { 'ws-rw': true },
+      }
+      const liveIds = opts.liveIds ?? null
+      const commentRec = opts.commentRec ?? null
+      return createScheduler({
+        g: {
+          agents: agentsDouble,
+          agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'm1' }) },
+          agentPresets: { async mount() {} },
+        },
+        log: () => {}, logErr: () => {}, store: rwStore,
+        syncWorkspaces() {}, projectPath: () => '/tmp/rw',
+        presets: { defaultId: 'standard', known: () => true, list: () => [], refresh() {}, resolveWorkerPreset: async (w) => w || 'standard' },
+        linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+        sessionView: { isLive: (id) => liveIds !== null && liveIds.has(id), noteEnded() {}, recentlyEnded: () => [], owns: () => true, sessionInfo: async () => ({ found: true, running: false, openable: false }), transcript: async () => ({ found: false, running: false, entries: [] }) },
+        persist() {},
+        hasOpenSubtasks: () => false,
+        relatedOf: () => ({ parent: null, subtasks: [] }),
+        // DSH-21 修复：live 宽限 —— 系统评论记录 + 测试注入小窗口
+        addComment: commentRec !== null ? (t, author, body, system) => { commentRec.push({ taskId: t.id, author, body, system }) } : undefined,
+        liveDeferMs: opts.liveDeferMs,
+      })
+    }
+    const settleRw = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
+    const runTick = async (tasks, comments, agentsDouble, opts = {}) => {
+      const scheduler = makeRwScheduler(tasks, comments, agentsDouble, opts)
+      scheduler.autoTick()
+      await settleRw()
+    }
+
+    // 1) 打回任务带上一会话 id → resume 续聊 + 返工指令（不 create、sessionId 不变）
+    {
+      const t = fixtureTask('task-rw', 'DSH-RW', '2026-08-30T01:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-prev' })
+      const comments = [
+        mkCmt('a', 'taskboard-auto-prev', '已修复 X'),
+        mkCmt('b', 'human:web-client', '边界处理错了'),
+        mkCmt('c', 'human:web-client', '打回原因：验收不通过', true),
+      ]
+      const agents = makeAgentsDouble()
+      await runTick([t], comments, agents)
+      check('DSH-21 调度：打回任务优先 resume 原会话（不 create）',
+        agents.rec.created.length === 0 && agents.rec.resumed.length === 1
+        && agents.rec.resumed[0].resumeSessionId === 'taskboard-auto-prev')
+      check('DSH-21 调度：resume 挂 setup（预设+模型钉住）且带 agentOptions',
+        agents.rec.setups >= 1 && agents.rec.resumed[0].agentOptions.model === 'm1')
+      check('DSH-21 调度：续聊只发返工指令（反馈评论 + 增量要求，非完整任务书）',
+        agents.rec.followups.length === 1
+        && agents.rec.followups[0].content[0].text.includes('打回相关评论')
+        && agents.rec.followups[0].content[0].text.includes('[human:web-client] 边界处理错了')
+        && agents.rec.followups[0].content[0].text.includes('（系统）')
+        && !agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+      check('DSH-21 调度：续聊 sessionId 保持不变，回合结束 dispose',
+        t.sessionId === 'taskboard-auto-prev' && agents.rec.disposed === 1)
+    }
+    // 2) resume 失败（会话数据已清理）→ 回落全新 create + 完整任务书，任务换新 id
+    {
+      const t = fixtureTask('task-rw2', 'DSH-R2', '2026-08-30T02:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-lost' })
+      const agents = makeAgentsDouble({ resumeFails: true })
+      await runTick([t], [], agents)
+      check('DSH-21 调度：resume 失败回落全新 create', agents.rec.resumed.length === 1 && agents.rec.created.length === 1)
+      check('DSH-21 调度：回落会话换新 auto id 并回写任务',
+        t.sessionId !== 'taskboard-auto-lost' && t.sessionId.startsWith('taskboard-auto-')
+        && agents.rec.created[0].sessionId === t.sessionId)
+      check('DSH-21 调度：回落发完整任务书', agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+    }
+    // 3) 首派（无 sessionId）→ 直接 create，不 resume
+    {
+      const t = fixtureTask('task-fw', 'DSH-FW', '2026-08-30T03:00:00.000Z', { projectId: 'ws-rw' })
+      const agents = makeAgentsDouble()
+      await runTick([t], [], agents)
+      check('DSH-21 调度：首派直接 create 不 resume',
+        agents.rec.created.length === 1 && agents.rec.resumed.length === 0
+        && agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+    }
+    // 4) 宿主过旧（agents 服务无 resume）→ 回落 create
+    {
+      const t = fixtureTask('task-nr', 'DSH-NR', '2026-08-30T04:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-old2' })
+      const agents = makeAgentsDouble({ noResume: true })
+      await runTick([t], [], agents)
+      check('DSH-21 调度：宿主无 resume 时回落 create（不抛错）',
+        agents.rec.created.length === 1 && agents.rec.resumed.length === 0)
+    }
+    // 5) DSH-21 v3 填入对话：目标会话开着（live Agent 在）→ 返工指令直接投进对话，不 resume 不 create 不 dispose
+    {
+      const t = fixtureTask('task-live', 'DSH-LV', '2026-08-30T06:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-live' })
+      const comments = [
+        { id: 'a', taskId: 'task-live', author: 'taskboard-auto-live', body: '上一轮完成', system: false, at: '2026-08-30T00:00:01Z' },
+        { id: 'b', taskId: 'task-live', author: 'human:web-client', body: '边界处理错了', system: false, at: '2026-08-30T00:00:02Z' },
+      ]
+      const agents = makeAgentsDouble({ liveAgentId: 'taskboard-auto-live' })
+      const scheduler = makeRwScheduler([t], comments, agents, { liveIds: new Set(['taskboard-auto-live']), liveDeferMs: 60_000 })
+      scheduler.autoTick()
+      await settleRw()
+      check('DSH-21 填入对话：目标会话开着时返工指令直接投进对话（不 resume 不 create）',
+        agents.rec.resumed.length === 0 && agents.rec.created.length === 0
+        && agents.rec.liveFollowups.length === 1
+        && agents.rec.liveFollowups[0].content[0].text.includes('打回相关评论')
+        && agents.rec.liveFollowups[0].content[0].text.includes('[human:web-client] 边界处理错了')
+        && !agents.rec.liveFollowups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+      check('DSH-21 填入对话：借用会话不 dispose 不登记结束，任务坐标与 sessionId 保持不变',
+        agents.rec.disposed === 0 && t.sessionId === 'taskboard-auto-live' && t.status === 'todo')
+    }
+    // 6) DSH-21 v2 兜底：resume 撞 live 且无 live Agent 可投递，持续超过宽限窗口 → 回落全新 create + 留系统评论
+    {
+      const t = fixtureTask('task-cap', 'DSH-CP', '2026-08-30T06:30:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-stubborn' })
+      const agents = makeAgentsDouble({
+        resumeFails: true,
+        resumeErrorMessage: 'cannot prepare session "taskboard-auto-stubborn" while it is live',
+      })
+      const commentRec = []
+      const live = new Set(['taskboard-auto-stubborn'])
+      const scheduler = makeRwScheduler([t], [], agents, { liveIds: live, liveDeferMs: 30, commentRec })
+      scheduler.autoTick()
+      await settleRw()
+      check('DSH-21 宽限兜底：无 Agent 可投递时窗口内跳过派工（不 create 不 resume 二次尝试）',
+        agents.rec.created.length === 0 && agents.rec.resumed.length === 1 && t.status === 'todo')
+      await new Promise((resolve) => setTimeout(resolve, 40)) // 越过 30ms 宽限窗
+      scheduler.autoTick()
+      await settleRw()
+      check('DSH-21 宽限兜底：超窗仍 live 回落全新 create（任务换新会话 id）',
+        agents.rec.resumed.length === 2 && agents.rec.created.length === 1
+        && t.sessionId !== 'taskboard-auto-stubborn' && t.sessionId.startsWith('taskboard-auto-'))
+      check('DSH-21 宽限兜底：回落时留系统评论（看板可见原因）',
+        commentRec.length === 1 && commentRec[0].system === true
+        && commentRec[0].author === 'taskboard:auto-rework'
+        && commentRec[0].body.includes('taskboard-auto-stubborn'))
+    }
+    // 7) DSH-21 v2 兜底：get 不到 live Agent、resume 撞 live（竞态）→ 宽限一轮，下一轮 resume 成功
+    {
+      const t = fixtureTask('task-race', 'DSH-RC', '2026-08-30T07:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-race' })
+      const agents = makeAgentsDouble({
+        resumeFails: true,
+        resumeFailTimes: 1,
+        resumeErrorMessage: 'cannot prepare session "taskboard-auto-race" while it is live',
+      })
+      const scheduler = makeRwScheduler([t], [], agents, { liveDeferMs: 60_000 })
+      scheduler.autoTick()
+      await settleRw()
+      check('DSH-21 宽限兜底：竞态 live 错误进宽限而非回落 create',
+        agents.rec.resumed.length === 1 && agents.rec.created.length === 0 && t.status === 'todo')
+      scheduler.autoTick() // 下一轮 resume 成功（一次性失败）
+      await settleRw()
+      check('DSH-21 宽限兜底：竞态宽限后下一轮续聊成功',
+        agents.rec.resumed.length === 2 && agents.rec.created.length === 0
+        && t.sessionId === 'taskboard-auto-race')
+    }
+    // 8) DSH-21 v2 兜底：竞态宽限中的打回任务被跳过时，同工作区其余任务照常派工（不互相饿死）
+    {
+      const tOld = fixtureTask('task-old', 'DSH-OD', '2026-08-30T08:00:00.000Z', { projectId: 'ws-rw', sessionId: 'taskboard-auto-live2' })
+      const tNew = fixtureTask('task-new', 'DSH-NW', '2026-08-30T08:01:00.000Z', { projectId: 'ws-rw' })
+      const agents = makeAgentsDouble({
+        resumeFails: true,
+        resumeFailTimes: 1,
+        resumeErrorMessage: 'cannot prepare session "taskboard-auto-live2" while it is live',
+      })
+      const live = new Set(['taskboard-auto-live2'])
+      const scheduler = makeRwScheduler([tOld, tNew], [], agents, { liveIds: live, liveDeferMs: 60_000 })
+      scheduler.autoTick() // 第 1 轮：最旧的打回任务 resume 撞 live → 进宽限名单
+      await settleRw()
+      check('DSH-21 宽限兜底：打回任务竞态撞 live 即进宽限（本会话先不派其余任务）',
+        agents.rec.created.length === 0 && agents.rec.resumed.length === 1 && tOld.status === 'todo')
+      scheduler.autoTick() // 第 2 轮：打回任务被宽限名单跳过 → 其余任务照常派工
+      await settleRw()
+      check('DSH-21 宽限兜底：打回任务被跳过时同工作区其余任务正常派工',
+        agents.rec.created.length === 1 && agents.rec.created[0].sessionId === tNew.sessionId
+        && tOld.status === 'todo' && tOld.claimedBy === null
+        && agents.rec.followups.length === 1
+        && agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+    }
+  }
+
   // ---- DSH-15 会话查看层：sessionview 单元 ----
   // 查询面只对任务关联的会话开放：先把三种形态的会话挂到任务上
   r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '运行中会话任务' })
@@ -346,6 +650,278 @@ async function rpc(method, args) {
   getReq.destroy = () => {}
   await handler(getReq, res)
   check('GET 405', res.statusCode === 405)
+
+  // ---- AIDO 规划助手（chat.ts）：会话懒创建 + 规划师组合 + feed 折叠 + 官方工具展示 + 取消 ----
+  // DSH-20 回归口：事件载荷在 event.data 里（与 dsh-session 发射路径、真实持久化日志核对）；
+  // 工具行走官方 presenter 链（ctx.tools.get(name).presentCall），无 presenter 回落工具名；
+  // setup 窗口内挂规划师人设（complete persona）+ 执行工具围栏（restrict 逐名 deny）。
+  {
+    const { createChatAdvisor } = require(OUT.chat)
+    const listeners = {}
+    const created = []
+    const composed = []
+    const sent = []
+    const cancelled = []
+    let renamed = ''
+    let disposed = 0
+    const chatG = {
+      get: () => undefined, // ctx.get('fs') 等可选服务：本块不启用落盘
+      agents: { async create(opts) {
+        created.push(opts)
+        // setup 窗口 double：记录 systemPrompt.section 与 tools.restrict 的全部调用
+        const rec = { sections: [], denied: [], unknown: [] }
+        composed.push(rec)
+        await opts.setup({
+          get(key) {
+            if (key === 'systemPrompt') return { section(def) { rec.sections.push(def) } }
+            if (key === 'tools') {
+              return { restrict(filter) {
+                if (filter.deny[0] === 'pwsh') throw new Error('tools.restrict() names unknown global tool "pwsh"') // 模拟本部署没有的工具
+                rec.denied.push(filter.deny[0])
+              } }
+            }
+            return undefined
+          },
+          on() { return () => {} },
+        })
+        return { dispose() { disposed++ }, agent: { session: {}, followup(m) { sent.push(m) }, cancel(cause) { cancelled.push(cause) } } }
+      } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'test-model' }) },
+      agentPresets: { async mount() {} },
+      sessionTitle: { rename: (_s, t) => { renamed = t } },
+      // 官方 presenter 链 double：bash 有官方视图（terminal/命令标题），read 没有（回落工具名）
+      tools: { get(name) {
+        if (name === 'bash') {
+          return {
+            presentCall: (args) => ({ card: 'terminal', title: args.command }),
+            presentResult: (_args, result) => ({ card: 'terminal', title: result.isError === true ? '命令失败' : '命令完成' }),
+          }
+        }
+        return undefined
+      } },
+      on(event, fn) { listeners[event] = fn; return () => {} },
+      effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+    }
+    const chatStore = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+    const chat = createChatAdvisor({
+      g: chatG, log: () => {}, logErr: () => {}, store: chatStore,
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    const evt = (event) => listeners['session/event']({ id: created[0].sessionId }, event)
+    let r = chat.status({ projectId: 'ws-1' })
+    check('chat：未创建时 ready=false', r.ready === false && r.busy === false)
+    await chat.send({ projectId: 'ws-1', text: '你好' })
+    check('chat：send 创建会话并 followup 人类消息', created.length === 1 && sent.length === 1
+      && sent[0].role === 'user' && sent[0].source.kind === 'user' && sent[0].content[0].text === '你好')
+    check('chat：会话 id 前缀/cwd/预设/模型钉住', created[0].sessionId.startsWith('aido-chat-')
+      && created[0].meta.cwd === '/tmp/proj' && created[0].meta.agentPreset === 'standard'
+      && created[0].agentOptions.model === 'test-model')
+    // DSH-20 规划助手组合：setup 内注册 complete 规划师人设 + 执行工具围栏
+    check('chat：setup 注册 complete 规划师人设（同名 shadow + 提示含 cwd）',
+      composed[0].sections.length === 1
+      && composed[0].sections[0].name === 'deployment:persona'
+      && composed[0].sections[0].complete === true
+      && composed[0].sections[0].text.includes('规划助手')
+      && composed[0].sections[0].text.includes('/tmp/proj'))
+    check('chat：setup 屏蔽执行工具（bash/write/taskboard_claim 在围栏内，未知名 pwsh 软跳过）',
+      composed[0].denied.includes('bash') && composed[0].denied.includes('write')
+      && composed[0].denied.includes('ask_user_question') && composed[0].denied.includes('taskboard_claim')
+      && !composed[0].denied.includes('pwsh') && !composed[0].denied.includes('taskboard_draft'))
+    const early = chat.poll({ projectId: 'ws-1', since: 0 })
+    check('chat：就绪通知是规划助手定位（只研究不执行）', early.items.some((i) => i.kind === 'notice' && i.text.includes('规划助手') && i.text.includes('只研究不执行')))
+    await chat.send({ projectId: 'ws-1', text: '第二条' })
+    check('chat：再次 send 复用同一会话（不叠开）', created.length === 1 && sent.length === 2)
+    // 真实事件形状（载荷嵌在 data 里，DSH-20 修正的核心回归口）
+    evt({ type: 'user/message', data: { id: 'm1', role: 'user', content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } } })
+    evt({ type: 'user/message', data: { id: 'm2', role: 'user', content: [{ type: 'text', text: '' }], source: { kind: 'user' } } })
+    evt({ type: 'assistant/chunk', data: { turn: 1, step: 1, chunk: { type: 'block-start', index: 0, blockType: 'reasoning' } } })
+    evt({ type: 'assistant/chunk', data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 1, text: '第一' } } })
+    evt({ type: 'assistant/chunk', data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 1, text: '句' } } })
+    evt({ type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'bash', arguments: '{"command":"ls -la"}' } })
+    evt({ type: 'tool/result', data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'tool-result', toolCallId: 'c1', content: [{ type: 'text', text: 'total 0' }], isError: false }] } } })
+    evt({ type: 'tool/call', data: { turn: 1, step: 2, callId: 'c2', name: 'read', arguments: '{"file":"/tmp/a"}' } })
+    evt({ type: 'tool/result', data: { turn: 1, step: 2, message: { source: { kind: 'tool', callId: 'c2' }, content: [{ type: 'tool-result', toolCallId: 'c2', content: [{ type: 'text', text: 'nope' }], isError: true }] } } })
+    evt({ type: 'assistant/message', data: { turn: 1, step: 2, message: { role: 'assistant', content: [{ type: 'reasoning', text: 'thinking…' }, { type: 'text', text: '第一句' }] } } })
+    evt({ type: 'assistant/message', data: { turn: 1, step: 3, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c3', name: 'glob', arguments: '{}' }] } } })
+    evt({ type: 'turn/start', data: { turn: 1 } })
+    evt({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    r = chat.poll({ projectId: 'ws-1', since: 0 })
+    const kinds = r.items.map((i) => `${i.kind}`).join(',')
+    check('chat：feed 按事件折叠（空 user/纯 reasoning 成稿不进 feed）', kinds === 'notice,user,delta,delta,tool,toolend,tool,toolend,assistant,turn,turn')
+    check('chat：user 文本取自 data.content（气泡非空）', r.items[1].text === '你好')
+    check('chat：delta 取自 data.chunk（流式拼接）', r.items[2].text + r.items[3].text === '第一句')
+    check('chat：工具行带官方 presenter 标题（bash → 命令本身）', r.items[4].name === 'bash' && r.items[4].title === 'ls -la'
+      && r.items[4].callId === 'c1' && r.items[4].card === 'terminal')
+    check('chat：toolend 按 callId 配对且无误报错误', r.items[5].callId === 'c1' && r.items[5].error === false && r.items[5].title === '命令完成')
+    check('chat：无 presenter 工具回落工具名', r.items[6].name === 'read' && r.items[6].title === 'read' && r.items[6].card === undefined)
+    check('chat：toolend 透传 isError', r.items[7].callId === 'c2' && r.items[7].error === true)
+    check('chat：assistant 成稿取自 data.message（reasoning 不混入）', r.items[8].text === '第一句')
+    const since = r.items[4].seq
+    r = chat.poll({ projectId: 'ws-1', since })
+    check('chat：since 增量拉取只回新条目且空闲', r.items.length === 6 && r.busy === false)
+    r = chat.status({ projectId: 'ws-1' })
+    check('chat：status ready=true', r.ready === true)
+    r = chat.cancel({ projectId: 'ws-1' })
+    check('chat：cancel 以 user 原因打断', r.ok === true && cancelled.length === 1 && cancelled[0].kind === 'user')
+    check('chat：会话标题按项目命名（规划助手）', renamed === 'AIDO 规划助手 · 测试项目')
+    chat.disposeAll()
+    check('chat：disposeAll 回收会话', disposed === 1)
+  }
+
+  // ---- DSH-20：对话 feed 落盘（host 重启后恢复；坏文件静默起步） ----
+  {
+    const { createChatAdvisor } = require(OUT.chat)
+    const files = new Map()
+    const fsDouble = {
+      async resolve(p) { return `mem://${p}` },
+      async readText(p) { if (!files.has(p)) throw new Error(`ENOENT: ${p}`); return files.get(p) },
+      async writeText(p, content) { files.set(p, content) },
+    }
+    const makeG = (fsSvc) => {
+      const g = {
+        get: (key) => (key === 'fs' ? fsSvc : undefined),
+        agents: { async create(opts) { g.createdId = opts.sessionId; return { dispose() {}, agent: { session: {}, followup() {}, cancel() {} } } } },
+        agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'm' }) },
+        agentPresets: { async mount() {} },
+        sessionTitle: { rename() {} },
+        tools: { get: () => undefined },
+        on(event, fn) { if (event === 'session/event') g.lastListener = fn; return () => {} },
+        effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+      }
+      return g
+    }
+    const chatStore = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+    const advisorDeps = (g) => ({
+      g, log: () => {}, logErr: () => {}, store: chatStore,
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+    // 1) 写入：产生 feed → saveTick 落盘
+    const gA = makeG(fsDouble)
+    const chatA = createChatAdvisor(advisorDeps(gA))
+    await chatA.send({ projectId: 'ws-1', text: '重启前的问题' })
+    const liveId = gA.createdId
+    gA.lastListener({ id: liveId }, { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '重启前的问题' }] } })
+    gA.lastListener({ id: liveId }, { type: 'tool/call', data: { callId: 'c9', name: 'bash', arguments: '{"command":"pwd"}' } })
+    gA.lastListener({ id: liveId }, { type: 'turn/start', data: { turn: 1 } })
+    chatA.saveTick()
+    await tick()
+    check('chat 落盘：saveTick 写出快照（dirty 才写）', files.get('mem://.dsh/taskboard-chat.json') !== undefined)
+    // 2) 恢复：全新 advisor（模拟 host 重启）读同一落盘文件
+    const gB = makeG(fsDouble)
+    const chatB = createChatAdvisor(advisorDeps(gB))
+    await tick()
+    const restored = chatB.poll({ projectId: 'ws-1', since: 0 })
+    check('chat 落盘：重启后 feed 完整恢复且闲态', restored.items.length === 4
+      && restored.items[1].text === '重启前的问题' && restored.items[2].title === 'bash'
+      && restored.busy === false)
+    // 3) 坏文件：静默空 feed 起步，不抛错
+    files.set('mem://.dsh/taskboard-chat.json', '{not json')
+    const gC = makeG(fsDouble)
+    const chatC = createChatAdvisor(advisorDeps(gC))
+    await tick()
+    check('chat 落盘：坏文件静默起步', chatC.poll({ projectId: 'ws-1', since: 0 }).items.length === 0)
+    // 4) 无 fs 服务：全部降级为空操作
+    const chatD = createChatAdvisor(advisorDeps(makeG(undefined)))
+    chatD.saveTick()
+    check('chat 落盘：无 fs 服务时静默降级', chatD.poll({ projectId: 'ws-1', since: 0 }).items.length === 0)
+    chatA.disposeAll(); chatB.disposeAll(); chatC.disposeAll(); chatD.disposeAll()
+  }
+
+  // ---- DSH-20：规划助手组合（planner.ts）——人设 shadow/complete + 工具围栏软降级 ----
+  {
+    const { composePlanner, plannerPrompt, PLANNER_DENIED_TOOLS, PLANNER_SECTION_NAME } = require(OUT.planner)
+    const logErrs = []
+    const logErr = (m) => { logErrs.push(m) }
+    // 1) 正常：注册 complete 人设 + 逐名 deny（未知名抛错即跳过）
+    {
+      const sections = []
+      const denied = []
+      const ctx = {
+        get(key) {
+          if (key === 'systemPrompt') return { section(def) { sections.push(def) } }
+          if (key === 'tools') return { restrict(f) {
+            if (f.deny[0] === 'nonexistent_tool') throw new Error('tools.restrict() names unknown global tool "nonexistent_tool"')
+            denied.push(f.deny[0])
+          } }
+          return undefined
+        },
+        on() { return () => {} },
+      }
+      const r = composePlanner(ctx, { cwd: '/tmp/proj', log: () => {}, logErr })
+      check('planner：complete 人设注册成功且提示含 cwd 与边界', r.persona === true
+        && sections.length === 1 && sections[0].name === PLANNER_SECTION_NAME && sections[0].complete === true
+        && plannerPrompt('/tmp/proj').includes('/tmp/proj') && plannerPrompt('/tmp/proj').includes('不能执行任务'))
+      check('planner：执行工具全被屏蔽且未知名软跳过', denied.includes('bash') && denied.includes('write')
+        && denied.includes('ask_user_question') && denied.includes('taskboard_claim')
+        && denied.includes('subagent') && !denied.includes('nonexistent_tool')
+        && r.denied.length === denied.length && !PLANNER_DENIED_TOOLS.includes('taskboard_draft')
+        && !PLANNER_DENIED_TOOLS.includes('taskboard_draft_update')
+        && !PLANNER_DENIED_TOOLS.includes('read') && !PLANNER_DENIED_TOOLS.includes('web_search'))
+      check('planner：围栏不误伤研究/起草工具', PLANNER_DENIED_TOOLS.includes('edit') && PLANNER_DENIED_TOOLS.includes('str_replace_editor')
+        && PLANNER_DENIED_TOOLS.includes('taskboard_submit_review') && PLANNER_DENIED_TOOLS.includes('taskboard_comment'))
+    }
+    // 2) 降级：systemPrompt/tools 服务缺失 → 不抛错、记日志
+    {
+      logErrs.length = 0
+      const r = composePlanner({ get: () => undefined, on() { return () => {} } }, { cwd: '/x', log: () => {}, logErr })
+      check('planner：服务缺失软降级（persona=false，无异常）', r.persona === false && r.denied.length === 0 && logErrs.length === 2)
+    }
+    // 3) 降级：section 注册抛错 → persona=false 但围栏照常
+    {
+      const denied = []
+      const r = composePlanner({
+        get(key) {
+          if (key === 'systemPrompt') return { section() { throw new Error('boom') } }
+          if (key === 'tools') return { restrict(f) { denied.push(f.deny[0]) } }
+          return undefined
+        },
+        on() { return () => {} },
+      }, { cwd: '/x', log: () => {}, logErr })
+      check('planner：人设注册失败不影响围栏', r.persona === false && denied.length === r.denied.length && denied.includes('bash'))
+    }
+  }
+
+  // ---- DSH-20：规划助手起草工具（taskboard_draft / taskboard_draft_update）----
+  {
+    const { buildToolDefs } = require(OUT.tools)
+    const { createAgentOps } = require(OUT.agent)
+    const draftStore = {
+      projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [{ id: 'cat-1', name: '规划' }], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    const draftDomain = require(OUT.domain).createDomain({ store: draftStore, persist() {}, presets })
+    const agentOps = createAgentOps({ store: draftStore, persist() {}, domain: draftDomain })
+    const defs = buildToolDefs(draftDomain, agentOps)
+    const byName = (n) => defs.find((d) => d.name === n)
+    const draft = byName('taskboard_draft')
+    const draftUpdate = byName('taskboard_draft_update')
+    check('draft：两个起草工具已注册且人设围栏不含它们', draft !== undefined && draftUpdate !== undefined)
+    // 起草：进 backlog + 系统评论留痕 + 官方标题（ToolDef.execute 返回原始对象）
+    const created = draft.execute({ project_id: 'ws-1', title: '重构登录模块', description: '自包含描述', priority: 'high', new_category: '规划' })
+    const t0 = created.task
+    check('draft：起草直接落 backlog（不进 todo，批准权归人类）', t0.status === 'backlog' && t0.priority === 'high' && t0.categoryId === 'cat-1')
+    const comments0 = draftStore.comments.filter((c) => c.taskId === t0.id)
+    check('draft：起草附规划助手系统评论', comments0.length === 1 && comments0[0].author === 'aido:planner' && comments0[0].system === true)
+    check('draft：presentCall 官方标题', draft.presentCall({ title: '重构登录模块' }).title === '起草任务: 重构登录模块'
+      && draft.presentCall({ title: 'x' }).card === 'generic')
+    // 改草稿：CAS 生效 + 状态守门
+    const stale = (() => { try { draftUpdate.execute({ task_id: t0.id, expected_version: t0.version + 3, title: 'x' }); return null } catch (e) { return e } })()
+    check('draft：CAS 版本不符拒绝', stale !== null && stale.code === 'TASK_STALE_VERSION')
+    const updated = draftUpdate.execute({ task_id: t0.id, expected_version: t0.version, description: '改后的自包含描述' })
+    check('draft：backlog 内可 CAS 修改', updated.task.version === t0.version + 1 && updated.task.description === '改后的自包含描述')
+    // 人类 approve（backlog → todo）后规划助手不得再改
+    draftDomain.humanTransition({ taskId: t0.id, version: updated.task.version, action: 'approve' })
+    const refused = (() => { try { draftUpdate.execute({ task_id: t0.id, expected_version: updated.task.version + 1, title: 'y' }); return null } catch (e) { return e } })()
+    check('draft：approve 进入 todo 后拒绝再改（改权归人类/Worker 流程）', refused !== null && refused.code === 'TASK_INVALID_TRANSITION')
+    // 官方 presentCall 覆盖既有任务板工具（DSH-20 工具官方面板）
+    check('draft：既有任务板工具都有官方调用视图', defs.every((d) => d.name !== 'taskboard_list' || d.presentCall({}).title === '查看任务列表')
+      && byName('taskboard_claim').presentCall({ task_id: 'T1' }).title === '认领任务 T1')
+  }
 
   const failed = results.filter((x) => !x).length
   console.log(`\n${results.length - failed}/${results.length} checks passed`)

@@ -8,6 +8,7 @@
 // - 自动派工调度器：每 10s 扫描 todo，自动创建真实 Agent 会话（模式按需选择：任务 > 项目 > standard，cwd = 所属工作区）→ auto.ts / presets.ts
 // - Worker 会话关联（DSH-10）：按任务内容命名会话标题 + 挂进工作区分组 + 历史会话回填 → sessions.ts
 // - 会话查看层（DSH-15）：Worker 结束登记 + 存活检测 + 已结束会话回放（看板「查看会话」兜底）→ sessionview.ts
+// - AIDO 规划助手（聊天面板）：每项目一个常驻 Agent 会话（cwd=项目路径，规划师人设 + 只读研究/起草围栏）+ session/event 流式 feed → chat.ts / planner.ts
 // - 模型工具：taskboard_list/get/claim/comment/submit_review/block/release_claim → tools.ts
 // - RPC：webServer 前缀路由 /taskboard-rpc（回环 + 同源 Origin 双栅栏）→ rpc.ts
 // - 持久化：fs 服务落盘 .dsh/taskboard-dynamic.json（与动态插件版同一文件，数据无缝延续）→ store.ts
@@ -25,7 +26,8 @@ import { createScheduler, releaseStaleAutoClaims } from './auto'
 import { createPresetRegistry } from './presets'
 import { createSessionLinker } from './sessions'
 import { createSessionView } from './sessionview'
-import { AUTO_INTERVAL_MS, type HostFace } from './types'
+import { createChatAdvisor } from './chat'
+import { AUTO_INTERVAL_MS, CHAT_SAVE_INTERVAL_MS, type HostFace } from './types'
 
 export const name = '@vlln/dsh-plugin-taskboard'
 
@@ -49,10 +51,22 @@ export function apply(ctx: Context): void {
   const linker = createSessionLinker({ g, log, logErr })
   // DSH-15 会话查看层：存活检测 / 结束登记 / 已结束会话回放（可选服务缺失只记日志）
   const sessionView = createSessionView({ g, logErr, store: storage.store })
-  const scheduler = createScheduler({ g, log, logErr, store: storage.store, syncWorkspaces: storage.syncWorkspaces, projectPath: storage.projectPath, presets, linker, sessionView, persist: storage.persist })
+  const scheduler = createScheduler({
+    g, log, logErr, store: storage.store, syncWorkspaces: storage.syncWorkspaces, projectPath: storage.projectPath,
+    presets, linker, sessionView, persist: storage.persist,
+    // DSH-14 返工：依赖序——先派子任务（依赖项），依赖全部解除后才派主任务；指令带关联上下文
+    hasOpenSubtasks: domain.hasOpenSubtasks,
+    relatedOf: domain.relatedOf,
+    // DSH-21 修复：返工续聊目标会话 live 宽限超窗回落全新会话时，在任务上留系统评论
+    addComment: domain.addComment,
+  })
+  const chat = createChatAdvisor({
+    g, log, logErr, store: storage.store, projectPath: storage.projectPath,
+    presets, linker,
+  })
   const rpcHandler = createRpcHandler({
     loaded: storage.loaded, store: storage.store, persist: storage.persist,
-    syncWorkspaces: storage.syncWorkspaces, domain, scheduler, presets, sessionView,
+    syncWorkspaces: storage.syncWorkspaces, domain, scheduler, presets, sessionView, chat,
   })
 
   g.effect(
@@ -67,6 +81,12 @@ export function apply(ctx: Context): void {
     return () => { stop() }
   }, 'taskboard: automation scheduler')
   g.effect(() => () => { scheduler.disposeAll() }, 'taskboard: dispose automation workers')
+  g.effect(() => () => { chat.disposeAll() }, 'taskboard: dispose chat sessions')
+  // DSH-20：对话 feed 周期落盘（dirty 才写）；disposeAll 里另有停止时冲洗
+  g.effect(function () {
+    const stop = g.interval(() => { chat.saveTick() }, CHAT_SAVE_INTERVAL_MS)
+    return () => { stop() }
+  }, 'taskboard: chat feed persistence')
 
   // 启动恢复：上一进程的 Worker 会话已消亡，释放其遗留的 in_progress 僵尸认领（loaded 后跑一次）
   g.effect(function () {

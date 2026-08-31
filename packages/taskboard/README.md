@@ -29,21 +29,80 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 - **编辑 = 创建同款全字段**（DSH-12）：编辑任务弹窗补齐 分类 / 执行模式（此前只在详情抽屉能改），
   与新建弹窗字段对齐（初始状态除外——状态迁移走人类权威操作，不进表单）；
   编辑弹窗错误就地显示、提交中防重复、Esc/遮罩取消在提交中忽略
+- **草稿记录**（DSH-19）：新建任务弹窗与评论输入框的未提交内容**按作用域自动存草稿**
+  （浏览器 localStorage，`src/client/draft.ts`）——关闭弹窗/抽屉（含取消、Esc）、切换任务、
+  重开看板乃至刷新页面后草稿仍在：
+  - **评论草稿按任务隔离**（`cmt:<taskId>`）：每个任务一份，抽屉里切换任务互不串扰；评论**发送成功**才清除
+  - **新建任务草稿按项目隔离**（`new:<projectId>/title` `/desc`）：从父任务「＋ 新建子任务」进入时
+    再按父任务隔离（`new:<projectId>|sub:<parentTaskId>/`），子任务草稿与普通新建互不覆盖；
+    任务**创建成功**才清除（创建失败保持打开，草稿留着便于重试）
+  - **静默恢复 + × 清空**：草稿自动恢复，不显示任何「恢复」提示；新建任务描述框与评论框
+    内容非空时右上角出现 **× 清空按钮**（⛶ 全屏按钮左侧），点击一键清空并同步移除草稿；
+    草稿保留 14 天、上限 100 条；localStorage 不可用（隐私模式 / 配额满）时静默降级，不影响输入与提交
 - **完成列折叠**（DSH-12）：done / canceled 列支持折叠——超过 6 个自动折叠成紧凑摘要
   （数量 + 最近一条标题），列头 ▸/▾ 或点摘要手动展开/收起，浮层存续期间记忆手动选择
 - **Esc 分层退出**（DSH-12）：一次按键只退一层，从最上层开始——Markdown 查看/编辑器全屏与
   任务弹窗在捕获阶段各自独占 Esc 优先关自己；落到面板层后：面板全屏 → 退出全屏 →
   详情抽屉 → 关抽屉 → 关闭看板浮层（IME 组合中的 Esc 始终忽略）
-- **权威分离**：模型只能 claim/comment/submit_review/block/release_claim；approve / accept / return / unblock / cancel / reopen / 编辑 / 删除仅人类在看板可操作
+- **权威分离**：模型只能 claim/comment/submit_review/block/release_claim + 起草 backlog 任务（draft/draft_update，DSH-20）；approve / accept / return / unblock / cancel / reopen / 编辑 / 删除仅人类在看板可操作
 - **看板面板全屏**（DSH-8）：头部 ⛶ 一键铺满视口/还原，全屏时详情抽屉自动加宽，抽屉亦可一键加宽到整幅面板
+- **AIDO 规划助手（聊天面板）**：头部「○ 对话」在看板右栏展开聊天面板——每个项目一个常驻的真实 Agent 会话
+  （`aido-chat-*`，cwd = 项目路径，钉住 Host 当前模型选择）。**定位是规划助手（DSH-20）**：只研究和规划任务，
+  不执行工作——执行由自动派工 Worker 完成；
+  host 订阅 `session/event` 折叠成紧凑 feed，client 1.2s 增量轮询；
+  **交互与视觉完全对齐 DSH 原生对话**（类名/样式实测自运行页面）：助手消息无气泡平文（Markdown 渲染）、
+  人类消息右对齐 22px 圆角气泡（`--dsw-specific-bubble`）、24px 工具行（图标 + 二级色工具名）、
+  composer 22px 圆角卡片（`input-major` 底 + lv2 阴影）+ 底部工具行（「变成任务」/ 34px 圆形发送键，
+  忙时切白色方块停止键）+ 统计 caption；
+  「变成任务」一键把最后一条助手回复预填进当前项目的新建任务弹窗（prefill 优先于 DSH-19 草稿，字段仍可编辑），
+  会话挂进对应工作区分组、按项目命名标题，插件停止时统一 dispose（→ `src/chat.ts`、RPC `chat.status/send/poll/cancel`）
+- **规划助手组合与起草工具（DSH-20 反馈返工）**：
+  - **系统提示修正**：此前对话直接挂项目执行模式预设（standard 等编码 Worker 预设），系统提示是
+    「你是编码 Agent」、工具是全套执行工具——助手试图动手干活、触发一堆审批弹窗。现在 `agents.create`
+    的 setup 窗口内由 `planner.composePlanner` 组合规划助手：注册同名 `deployment:persona` 段且
+    `complete: true`（作用域最近者胜，官方 dsh-subagent 同款 shadow 手法），整个系统提示就是规划师人设；
+    预设仍挂载但只作「研究工具载体」（read/glob/grep/web_search…）
+  - **执行工具围栏**：setup 内逐名 `tools.restrict({ deny })` 屏蔽执行类工具（bash/pwsh/write/edit/
+    str_replace_editor、subagent/workflow/ralph、jobs、skill/todo/goal、ask_user_question 弹窗提问、
+    taskboard_claim/comment/submit_review/block/release_claim）——restrict 对本部署不存在的工具名抛错，
+    按名逐个尝试、未知名静默跳过，跨部署软降级；服务缺失/抛错只记日志，绝不炸会话创建
+  - **起草工具（规划落点）**：`taskboard_draft` 起草任务直接进 backlog（approve 进入 todo 仍是人类专属，
+    人类不批准就不会派工），附 `aido:planner` 系统评论留痕；`taskboard_draft_update` 以 CAS 修改仍在
+    backlog 的草稿（approve 后拒绝再改）；参数走 snake_case（project_id/title/...），工具层映射领域字段
+  - **事件契约修正**：`session/event` 监听器的载荷在 `event.data` 里（与 dsh-session 发射路径、
+    核心消费方 dsh-session-stats、真实持久化日志三方核对）——修复前读的是 `event.content/chunk/message/name`，
+    全部 `undefined`，导致用户气泡为空、流式丢失、回复空白、工具行全部显示字面量 `tool`；
+    顺带跳过空 user/纯 reasoning 成稿，避免空泡与截断流式行
+  - **工具行走官方展示链**：与 apiproxy `viewFor` 同源的 presenter 调用
+    （`ctx.tools.get(name).presentCall/presentResult`）——官方视图（card/title）可用就显示官方标题
+    （如 bash 直接显示命令本身；全部 taskboard_* 工具自带中文官方调用视图），未注册 presenter 的工具回落工具名；
+    `tool/result` 按 callId 配对回填行尾状态徽标（运行 ⋯ / 完成 ✓ / 出错 ✕，错行转错误色），回合结束兜底清运行态
+  - **对话不丢（重开/重启）**：feed 按项目落盘 `.dsh/taskboard-chat.json`（dirty 才写，1s 周期扫描 +
+    dispose 冲洗，坏文件静默起步），host 重启后恢复——面板关闭再打开、页面刷新、web 重启都能看到
+    完整历史（老会话保留在侧栏作冷会话，下一条消息起新会话继续聊）
 - **乐观版本并发控制**：所有写入带 `expected_version` CAS，冲突返回 `TASK_STALE_VERSION` 要求重读
 - **自动派工**：按工作区开关；每 10s 扫描 todo 任务，自动创建真实 Agent 会话执行
   （**执行模式按需选择**：任务级覆盖 > 项目级默认 > `standard` 兜底，挂载前经 `agentPresets.resolve()`
-  校验、不可用回落 standard；**cwd = 任务所属工作区路径**，模型跟随 Host 当前选择），完成后提交人工验收
+  校验、不可用回落 standard；**cwd = 任务所属工作区路径**，模型跟随 Host 当前选择），
+  **依赖序过滤**（DSH-14 返工：有未完成依赖子任务的主任务不派工），完成后提交人工验收
+- **打回返工续聊**（DSH-21）：验收打回（`return_todo`）/ 解除受阻 / 重新打开的任务再次派工时，
+  **不再重开全新会话**——调度器发现任务记录着上一次 Worker 会话 id（`task.sessionId`）即改走
+  **原会话续工**（完整历史回载）：此前读过的文件、已做的修改和结论都还在上下文里，只下发
+  「**验收反馈 + 增量返工**」指令（反馈 = 上一会话最后一次发言之后的评论，含打回原因系统留痕；
+  无反馈时提示 Worker 先 `taskboard_get` 自查），不再重发完整任务书、不再重读大量文件，会话标题
+  保持不变。**填入对话**（v3）：目标会话正开着（人类在主界面打开，live Agent 可查）时，不再
+  resume、不再等待——直接把返工指令作为一条对话消息投进打开的会话（followup 入 inbox 并唤醒），
+  人类当场看到 Worker 在同一对话里返工；该会话不归调度器所有，绝不 dispose、不登记结束。
+  **竞态兜底**（v2）：仅当取不到 live Agent、而 resume 又撞上 `cannot prepare session while it
+  is live` 时进入宽限窗口（默认 10 分钟）重试，同工作区其余任务照常先行，超窗才回落全新会话
+  并留系统评论说明。`resume` 失败（宿主过旧无此方法 / 会话数据已清理）或首次派工回落
+  `agents.create` 全新会话，行为与此前完全一致；host 重启释放僵尸认领后同样优先续聊
+  （→ `src/auto.ts`：`buildReworkInstruction` / `collectReviewFeedback` / `deferReworkOnLive`）
 - **执行模式选择**：可选模式 = `agentPresets.list()` 全集（standard 标准 / code PTC / minimal 极简 /
   cordis 创造 / liangshen 梁神…）；头部「模式」下拉设置**项目默认**，新建任务弹窗与详情抽屉可对单个任务
   **覆盖**（选「跟随项目」即清除覆盖）；任务卡片以 `⚡模式名` 角标显示覆盖
-- **模型工具**：`taskboard_list / get / claim / comment / submit_review / block / release_claim`
+- **模型工具**：`taskboard_list / get / draft / draft_update / claim / comment / submit_review / block / release_claim`
+  （`draft`/`draft_update` 为规划助手起草链路：只进/改 backlog，todo 后的修改归人类与 Worker 流程）
 - **任务关联（DSH-14）**：子任务 ↔ 主任务双向链接（Obsidian 式）——
   - **存储与校验**：任务新增 `parentTaskId`（null = 顶层任务）；关联必须同工作区（项目），
     沿主任务祖先链上溯检测环（`TASK_CYCLE`），自环/挂到自己后代/跨项目一律被拒；host
@@ -57,6 +116,19 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
   - **模型工具**：`taskboard_list` 新增 `parent_id` 过滤（精确 id/identifier，字面量 `none` = 只看顶层）；
     `taskboard_get` 返回 `parent` / `subtasks` 双向视图，AI 可发现任务上下文；
     关联的写入仍是人类专属（`taskboard.task.update`，模型工具刻意不提供）
+  - **依赖序（返工）**：子任务是依赖项，**先执行子任务，再执行主任务**——
+    - **依赖解除判定**：子任务到达 `done`（依赖已交付）或 `canceled`（人类取消该依赖）即解除阻塞，
+      其余状态（backlog/todo/in_progress/in_review/blocked）均视为未完成依赖
+    - **依赖闸门（模型侧）**：`taskboard_claim` / `taskboard_submit_review` 在任务仍有未完成依赖
+      子任务时以 `TASK_BLOCKED_BY_SUBTASKS` 拒绝，错误列出未完成依赖的编号；人类操作不受限
+      （人类保留统筹权威，可取消/解除关联子任务来放行）
+    - **自动派工依赖序**：调度器只派「无未完成依赖」的 todo 任务——依赖子任务先被派工，
+      全部解除后主任务才进入候选（仍按最早创建优先）
+    - **依赖进度可视化**：任务视图携带 `subtaskTotal / subtaskDone / subtaskOpen`；看板卡片角标
+      `↳ 子任务 1/3`（进度）与 `⛔ 依赖未完成×N`（告警）；详情抽屉「关联任务」区显示同样进度、
+      未完成依赖排前并给出告警横幅
+    - **派工指令关联上下文**：Worker 指令附带主任务归属（子任务反向可见）与子任务依赖清单
+      （含状态标记），并明确「先完成全部子任务再收尾本任务」
 - **会话关联**（DSH-10）：
   - **自动分组**：自动派工创建的 Worker 会话按 cwd 挂进 DSH 对应工作区分组（`workspaceRegistry.resolveByPath` →
     `attachSession`），不再显示为「未分组」；插件启动时扫描 `sessionPersistence` 头清单，把历史
@@ -120,7 +192,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 | `presets.ts` | Agent 模式注册表：缓存 `agentPresets.list()`（5s 节流）、同步校验、Worker 预设解析（resolve 验证 + standard 兜底） |
 | `rpc.ts` | `/taskboard-rpc` 前缀路由 + 方法表（回环 + 同源 Origin 双栅栏，1MB 上限） |
 | `tools.ts` | 模型工具 plain spec 定义与注册（权威分离，无人类专属操作） |
-| `auto.ts` | 自动派工调度器（模式按需选择、cwd = 所属工作区、模型跟随 Host 选择） |
+| `auto.ts` | 自动派工调度器（模式按需选择、cwd = 所属工作区、模型跟随 Host 选择；DSH-21 打回返工 resume 原会话续聊） |
 | `sessions.ts` | Worker 会话关联（DSH-10）：标题规则 `buildSessionTitle`、工作区挂载、历史会话回填 |
 | `sessionview.ts` | 会话查看层（DSH-15）：存活检测、结束登记、`sessionInfo`/`transcript`（含无 cwd 历史会话回放） |
 
@@ -128,6 +200,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 | --- | --- |
 | `types.ts` | RPC 返回视图与组件 props 类型（`PublicTask`/`Snapshot`/`TaskDetailData`/表单值…） |
 | `util.ts` | 展示工具函数（日期格式化 / 错误文案 / 会话 id 截断） |
+| `draft.ts` | 输入草稿本地持久化（DSH-19）：localStorage 单根键映射（TTL 14 天 / 上限 100 条），评论按任务、新建按项目(+父任务)作用域；存储不可用时静默降级 |
 | `styles.ts` | 自管 `<style>` 标签（全部 `--dsw-alias-*` 设计令牌） |
 | `rpc.ts` | `call()`：同源 fetch POST 封装（`RpcError` 带 code，结构化分支） |
 | `state.ts` | 品牌常量（AIDO）/ 状态与优先级文案 / 完成列折叠阈值 + 浮层开关状态（EntryBtn ↔ App 共享） |
@@ -155,6 +228,6 @@ dsh plugin --profile web add ./packages/taskboard   # 安装进 web profile
 ```sh
 cd packages/taskboard/test
 npm install --no-audit --no-fund   # 一次性：react / react-dom / jsdom（仅测试用，不入主依赖）
-node memtest.client.cjs            # 49 项：真实 client 产物 + RPC mock（jsdom 进程内渲染）
-node memtest.host.cjs              # 50 项：RPC 安全栅栏 + 任务域 CAS + agent 操作 + 任务关联 + 会话查看层（DSH-14/15）
+node memtest.client.cjs            # 89 项：真实 client 产物 + RPC mock（jsdom 进程内渲染，含 DSH-19 草稿与 DSH-20 对话面板）
+node memtest.host.cjs              # 118 项：RPC 安全栅栏 + 任务域 CAS + agent 操作 + 任务关联/依赖序 + 会话查看层 + 对话事件契约/官方工具展示/落盘 + 打回返工续聊调度（DSH-14/15/20/21）
 ```

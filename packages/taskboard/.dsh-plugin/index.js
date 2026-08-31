@@ -147,6 +147,11 @@ var PAGE_SIZE = 100;
 var AUTO_INTERVAL_MS = 1e4;
 var AUTO_MAX_PER_WORKSPACE = 1;
 var AUTO_CLAIM_PREFIX = "taskboard-auto-";
+var CHAT_SESSION_PREFIX = "aido-chat-";
+var CHAT_FEED_MAX = 800;
+var CHAT_STORE_PATH = ".dsh/taskboard-chat.json";
+var CHAT_SAVE_INTERVAL_MS = 1e3;
+var CHAT_RECENT_CALLS_CAP = 256;
 var WORKER_PRESET = "standard";
 var HUMAN_ACTIONS = {
   approve: { from: ["backlog"], to: "todo" },
@@ -168,6 +173,33 @@ function createDomain({ store, persist, presets }) {
   }
   function relatedView(t) {
     return { id: t.id, identifier: t.identifier, title: t.title, status: t.status };
+  }
+  function dependencyResolved(t) {
+    return t.status === "done" || t.status === "canceled";
+  }
+  function subtasksOf(taskId) {
+    return store.tasks.filter((t) => t.parentTaskId === taskId);
+  }
+  function openSubtasksOf(taskId) {
+    return subtasksOf(taskId).filter((t) => !dependencyResolved(t));
+  }
+  function hasOpenSubtasks(taskId) {
+    return openSubtasksOf(taskId).length > 0;
+  }
+  function subtaskProgress(taskId) {
+    const subs = subtasksOf(taskId);
+    const done = subs.filter(dependencyResolved).length;
+    return { total: subs.length, done, open: subs.length - done };
+  }
+  function relatedOf(task) {
+    const parent = task.parentTaskId != null ? store.tasks.find((t) => t.id === task.parentTaskId) ?? null : null;
+    return { parent, subtasks: subtasksOf(task.id) };
+  }
+  function guardDependencies(task, verb) {
+    const open = openSubtasksOf(task.id);
+    if (open.length === 0) return;
+    const list = open.map((t) => t.identifier).join("\u3001");
+    fail("TASK_BLOCKED_BY_SUBTASKS", `\u4F9D\u8D56\u672A\u5B8C\u6210\uFF1A${task.identifier} \u6709 ${open.length} \u4E2A\u672A\u5B8C\u6210\u5B50\u4EFB\u52A1\uFF08${list}\uFF09\u3002\u5B50\u4EFB\u52A1\u662F\u4F9D\u8D56\u9879\uFF0C\u9700\u5148\u5B8C\u6210\u5168\u90E8\u5B50\u4EFB\u52A1\uFF08\u6216\u7531\u4EBA\u7C7B\u53D6\u6D88/\u89E3\u9664\u5173\u8054\uFF09\u624D\u80FD${verb}\u672C\u4EFB\u52A1\u3002`);
   }
   function resolveParentId(project, selfId, raw) {
     if (raw === void 0 || raw === null || raw === "") return null;
@@ -227,6 +259,7 @@ function createDomain({ store, persist, presets }) {
     return cat.id;
   }
   function publicTask(t) {
+    const progress = subtaskProgress(t.id);
     return {
       id: t.id,
       identifier: t.identifier,
@@ -244,7 +277,10 @@ function createDomain({ store, persist, presets }) {
       categoryId: t.categoryId ?? null,
       presetId: t.presetId ?? null,
       sessionId: t.sessionId ?? null,
-      parentTaskId: t.parentTaskId ?? null
+      parentTaskId: t.parentTaskId ?? null,
+      subtaskTotal: progress.total,
+      subtaskDone: progress.done,
+      subtaskOpen: progress.open
     };
   }
   function touch(t) {
@@ -298,6 +334,26 @@ function createDomain({ store, persist, presets }) {
     store.tasks.push(task);
     persist();
     return { task: publicTask(task), categories: publicCats(project) };
+  }
+  function draftTask(args) {
+    const created = createTask({ ...args, startStatus: "backlog" });
+    const view = created.task;
+    const task = findTask(store, view.id);
+    addComment(task, "aido:planner", "\u7531 AIDO \u89C4\u5212\u52A9\u624B\u8D77\u8349\uFF08backlog\uFF0C\u7B49\u5F85\u4EBA\u7C7B\u5BA1\u6279\u540E\u624D\u4F1A\u6D3E\u5DE5\uFF09\u3002", true);
+    persist();
+    return created;
+  }
+  function draftUpdate(args) {
+    const task = casTask(args);
+    if (task.status !== "backlog") {
+      fail("TASK_INVALID_TRANSITION", `${task.identifier} \u5DF2\u4E0D\u662F\u8349\u7A3F\uFF08\u73B0\u4E3A ${task.status}\uFF09\uFF1A\u89C4\u5212\u52A9\u624B\u53EA\u80FD\u4FEE\u6539 backlog \u4E2D\u7684\u8349\u7A3F\uFF0C\u5176\u4F59\u4FEE\u6539\u8BF7\u5728\u770B\u677F\u7531\u4EBA\u7C7B\u64CD\u4F5C`);
+    }
+    if (!applyFieldUpdate(task, args)) {
+      fail("TASK_INVALID_INPUT", "nothing to update: pass title/description/priority/categoryId/parentTaskId");
+    }
+    touch(task);
+    persist();
+    return { task: publicTask(task) };
   }
   function applyFieldUpdate(task, args) {
     let changed = false;
@@ -448,7 +504,7 @@ function createDomain({ store, persist, presets }) {
     const task = findTask(store, str(field(args, "taskId", "task_id"), "task_id", 64));
     const comments = store.comments.filter((c) => c.taskId === task.id).map((c) => ({ author: c.author, body: c.body, system: c.system === true, at: c.at }));
     const parent = task.parentTaskId != null ? store.tasks.find((t) => t.id === task.parentTaskId) : void 0;
-    const subtasks = store.tasks.filter((t) => t.parentTaskId === task.id);
+    const subtasks = subtasksOf(task.id).slice().sort((a, b) => Number(dependencyResolved(a)) - Number(dependencyResolved(b)));
     return { task: publicTask(task), parent: parent !== void 0 ? relatedView(parent) : null, subtasks: subtasks.map(relatedView), comments };
   }
   return {
@@ -462,6 +518,8 @@ function createDomain({ store, persist, presets }) {
     touch,
     addComment,
     createTask,
+    draftTask,
+    draftUpdate,
     taskUpdate,
     taskDelete,
     categoryCreate,
@@ -470,7 +528,10 @@ function createDomain({ store, persist, presets }) {
     humanTransition,
     humanComment,
     listTasks,
-    taskDetail
+    taskDetail,
+    hasOpenSubtasks,
+    guardDependencies,
+    relatedOf
   };
 }
 
@@ -502,6 +563,7 @@ function createAgentOps({ store, persist, domain }) {
     const task = casTask(args);
     if (task.status !== "todo") fail("TASK_INVALID_TRANSITION", `only todo tasks can be claimed; ${task.identifier} is ${task.status}`);
     if (task.claimedBy !== null) fail("TASK_ALREADY_CLAIMED", `${task.identifier} is already claimed by ${task.claimedBy}`);
+    domain.guardDependencies(task, "\u8BA4\u9886");
     task.status = "in_progress";
     task.claimedBy = actor;
     if (actor !== UNATTRIBUTED) task.sessionId = actor;
@@ -515,6 +577,7 @@ function createAgentOps({ store, persist, domain }) {
     const verification = str(args.verification, "verification", 2e4);
     const result = str(field(args, "resultComment", "result_comment"), "result_comment", 2e4);
     requireOwnInProgress(task, actor, "submit_review");
+    domain.guardDependencies(task, "\u63D0\u4EA4\u9A8C\u6536");
     task.status = "in_review";
     task.reviewResult = verification;
     task.claimedBy = null;
@@ -600,7 +663,7 @@ function json(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 function createRpcHandler(deps) {
-  const { loaded, store, persist, syncWorkspaces, domain, scheduler, presets, sessionView } = deps;
+  const { loaded, store, persist, syncWorkspaces, domain, scheduler, presets, sessionView, chat } = deps;
   const rpcMethods = {
     "taskboard.snapshot": () => {
       syncWorkspaces();
@@ -670,6 +733,23 @@ function createRpcHandler(deps) {
     "taskboard.session.transcript": (a) => {
       const sessionId = str(a.sessionId, "sessionId", 80);
       return sessionView.transcript(sessionId);
+    },
+    // ---- AIDO 对话（聊天面板）：项目绑定的人类 ↔ 助理会话 ----
+    "chat.status": (a) => {
+      findProject(store, str(a.projectId, "projectId", 64));
+      return chat.status(a);
+    },
+    "chat.send": (a) => {
+      findProject(store, str(a.projectId, "projectId", 64));
+      return chat.send(a);
+    },
+    "chat.poll": (a) => {
+      findProject(store, str(a.projectId, "projectId", 64));
+      return chat.poll(a);
+    },
+    "chat.cancel": (a) => {
+      findProject(store, str(a.projectId, "projectId", 64));
+      return chat.cancel(a);
     }
   };
   return async function rpcHandler(req, res) {
@@ -713,6 +793,8 @@ function staticSpec(def) {
     parameters: def.parameters,
     output: toolOutput(),
     timeoutMs: 12e4,
+    // 官方展示链（apiproxy viewFor / DSH-20 对话 feed 都读它）；缺省不挂
+    ...def.presentCall !== void 0 ? { presentCall: def.presentCall } : {},
     execute: function(args, exec) {
       return Promise.resolve(def.execute.call(this, args ?? {}, exec)).then((value) => JSON.stringify(value));
     }
@@ -750,29 +832,94 @@ var CAS_WITH_REASON_PARAMETERS = {
   required: ["task_id", "expected_version", "reason"],
   additionalProperties: true
 };
+function taskToolView(args, verb) {
+  const id = typeof args.task_id === "string" && args.task_id !== "" ? ` ${args.task_id}` : "";
+  return { card: "generic", kind: "taskboard", title: `${verb}${id}` };
+}
 function buildToolDefs(domain, agentOps) {
   return [
     {
       name: "taskboard_list",
-      description: "List bounded current tasks for one exact project_id. Read before selecting or mutating work. The result reports the matching total; pass offset to read past one page.",
+      description: "List bounded current tasks for one exact project_id. Read before selecting or mutating work. Each task reports parentTaskId plus subtask dependency progress (subtaskTotal/subtaskDone/subtaskOpen; subtaskOpen > 0 = blocked by unfinished subtask dependencies \u2014 execute dependencies first). The result reports the matching total; pass offset to read past one page.",
       parameters: LIST_TOOL_PARAMETERS,
+      presentCall: (args) => taskToolView(args, "\u67E5\u770B\u4EFB\u52A1\u5217\u8868"),
       execute: (args) => domain.listTasks(args)
     },
     {
       name: "taskboard_get",
-      description: "Read the current task, its exact optimistic version, description, claim owner, parent/subtask links (parent = the task this one is linked under; subtasks = tasks linked under it), and comments before any write.",
+      description: "Read the current task, its exact optimistic version, description, claim owner, parent/subtask links (parent = the task this one is linked under; subtasks = tasks linked under it), and comments before any write. subtaskTotal/subtaskDone/subtaskOpen report dependency progress: subtaskOpen > 0 means unfinished subtasks (dependencies) block this task \u2014 execute subtasks first.",
       parameters: {
         type: "object",
         properties: { task_id: { type: "string", description: "Opaque task id or identifier" } },
         required: ["task_id"],
         additionalProperties: true
       },
+      presentCall: (args) => taskToolView(args, "\u67E5\u770B\u4EFB\u52A1"),
       execute: (args) => domain.taskDetail(args)
     },
     {
+      name: "taskboard_draft",
+      description: "Draft a new planning task on this board; it is created directly in backlog and will NOT be dispatched until a human approves it (approve: backlog \u2192 todo is human-only). Use this to turn a discussed plan into a concrete task. The description must be self-contained: workers cannot see this conversation \u2014 write background, goal, files/modules involved, constraints, and acceptance criteria.",
+      parameters: {
+        type: "object",
+        properties: {
+          project_id: { type: "string", description: "Exact project id" },
+          title: { type: "string", description: "One-line, deliverable-oriented title" },
+          description: { type: "string", description: "Self-contained description (background/goal/files/constraints/acceptance criteria) in Markdown" },
+          priority: { type: "string", enum: PRIORITIES, description: "Defaults to medium" },
+          category_id: { type: "string", description: "Existing category id to attach" },
+          new_category: { type: "string", description: "Category name to use-or-create (wins over category_id)" },
+          parent_task_id: { type: "string", description: "Parent task id/identifier to link under (same project; subtasks are dispatch dependencies)" }
+        },
+        required: ["project_id", "title"],
+        additionalProperties: true
+      },
+      presentCall: (args) => ({ card: "generic", kind: "taskboard", title: `\u8D77\u8349\u4EFB\u52A1: ${typeof args.title === "string" ? args.title : ""}` }),
+      execute: (args) => domain.draftTask({
+        projectId: args.project_id,
+        title: args.title,
+        ...args.description === void 0 ? {} : { description: args.description },
+        ...args.priority === void 0 ? {} : { priority: args.priority },
+        ...args.category_id === void 0 ? {} : { categoryId: args.category_id },
+        ...args.new_category === void 0 ? {} : { newCategory: args.new_category },
+        ...args.parent_task_id === void 0 ? {} : { parentTaskId: args.parent_task_id }
+      })
+    },
+    {
+      name: "taskboard_draft_update",
+      description: "Edit a draft that is still in backlog (CAS: pass the exact current version from taskboard_get). Only backlog drafts are editable by this tool \u2014 once a human approves the task into todo, further changes belong to the human board and the worker flow. Pass only the fields to change.",
+      parameters: {
+        type: "object",
+        properties: {
+          task_id: { type: "string", description: "Opaque task id" },
+          expected_version: { type: "integer", description: "Exact current version from taskboard_get" },
+          title: { type: "string", description: "New title" },
+          description: { type: "string", description: "Replacement description in Markdown" },
+          priority: { type: "string", enum: PRIORITIES },
+          category_id: { type: "string", description: "Category id to attach (empty clears)" },
+          new_category: { type: "string", description: "Category name to use-or-create (wins over category_id)" },
+          parent_task_id: { type: "string", description: "Parent task id/identifier (empty clears the link)" }
+        },
+        required: ["task_id", "expected_version"],
+        additionalProperties: true
+      },
+      presentCall: (args) => taskToolView(args, "\u66F4\u65B0\u8349\u7A3F"),
+      execute: (args) => domain.draftUpdate({
+        taskId: args.task_id,
+        version: args.expected_version,
+        ...args.title === void 0 ? {} : { title: args.title },
+        ...args.description === void 0 ? {} : { description: args.description },
+        ...args.priority === void 0 ? {} : { priority: args.priority },
+        ...args.category_id === void 0 ? {} : { categoryId: args.category_id },
+        ...args.new_category === void 0 ? {} : { newCategory: args.new_category },
+        ...args.parent_task_id === void 0 ? {} : { parentTaskId: args.parent_task_id }
+      })
+    },
+    {
       name: "taskboard_claim",
-      description: "Atomically claim one eligible todo task after reading it. Pass the exact current version. Claim admission rechecks status and exclusive ownership against that version.",
+      description: "Atomically claim one eligible todo task after reading it. Pass the exact current version. Claim admission rechecks status and exclusive ownership against that version, and refuses with TASK_BLOCKED_BY_SUBTASKS while the task still has unfinished subtasks \u2014 subtasks are dependencies, execute them first (done/canceled releases the dependency).",
       parameters: CAS_PARAMETERS,
+      presentCall: (args) => taskToolView(args, "\u8BA4\u9886\u4EFB\u52A1"),
       execute: (args, exec) => agentOps.agentClaim(args, exec)
     },
     {
@@ -788,11 +935,12 @@ function buildToolDefs(domain, agentOps) {
         required: ["task_id", "expected_version", "body"],
         additionalProperties: true
       },
+      presentCall: (args) => taskToolView(args, "\u8BC4\u8BBA\u4EFB\u52A1"),
       execute: (args, exec) => agentOps.agentComment(args, exec)
     },
     {
       name: "taskboard_submit_review",
-      description: "Submit the in_progress task you own for human review, only after verified work. Requires verification evidence, a result comment, and the exact current version. This never accepts the task as done; only a human may accept. Write verification and result_comment in Markdown (the board renders Markdown): summarize what changed, how it was verified (commands + outcomes), files touched, and follow-up risks, using headings and bullet lists.",
+      description: "Submit the in_progress task you own for human review, only after verified work. Requires verification evidence, a result comment, and the exact current version. Refuses with TASK_BLOCKED_BY_SUBTASKS while unfinished subtask dependencies remain \u2014 resolve them first. This never accepts the task as done; only a human may accept. Write verification and result_comment in Markdown (the board renders Markdown): summarize what changed, how it was verified (commands + outcomes), files touched, and follow-up risks, using headings and bullet lists.",
       parameters: {
         type: "object",
         properties: {
@@ -804,18 +952,21 @@ function buildToolDefs(domain, agentOps) {
         required: ["task_id", "expected_version", "verification", "result_comment"],
         additionalProperties: true
       },
+      presentCall: (args) => taskToolView(args, "\u63D0\u4EA4\u9A8C\u6536"),
       execute: (args, exec) => agentOps.agentSubmitReview(args, exec)
     },
     {
       name: "taskboard_block",
       description: "Block the in_progress task this session owns, with a concrete non-empty reason and the exact current version. A task you have not claimed can only be changed by a human.",
       parameters: CAS_WITH_REASON_PARAMETERS,
+      presentCall: (args) => taskToolView(args, "\u963B\u585E\u4EFB\u52A1"),
       execute: (args, exec) => agentOps.agentBlock(args, exec)
     },
     {
       name: "taskboard_release_claim",
       description: "Release only your own in_progress claim, recording a reason. Read the task first and pass its exact current version.",
       parameters: CAS_WITH_REASON_PARAMETERS,
+      presentCall: (args) => taskToolView(args, "\u91CA\u653E\u8BA4\u9886"),
       execute: (args, exec) => agentOps.agentRelease(args, exec)
     }
   ];
@@ -830,8 +981,37 @@ function registerTools(g, defs) {
 function buildNudge(task) {
   return `\u4F60\u7684\u56DE\u5408\u7ED3\u675F\u4E86\uFF0C\u4F46\u4EFB\u52A1 ${task.identifier} \u4ECD\u662F in_progress \u4E14\u672A\u63D0\u4EA4\u9A8C\u6536\u3002\u8BF7\u7ACB\u5373\uFF1A\u5148 taskboard_get \u786E\u8BA4\u5F53\u524D\u7248\u672C\u4E0E\u4F60\u7684\u5DE5\u4F5C\u6210\u679C\uFF0C\u7136\u540E taskboard_submit_review\uFF08\u9644 verification \u4E0E result_comment\uFF09\uFF1B\u82E5\u786E\u5B9E\u65E0\u6CD5\u5B8C\u6210\u5219 taskboard_block \u9644\u539F\u56E0\u3002\u8FD9\u662F\u6700\u540E\u4E00\u6B65\uFF0C\u4E0D\u8981\u505A\u5176\u4ED6\u4E8B\u3002`;
 }
-function buildInstruction(task, cwd) {
-  return [
+var SUBTASK_STATUS_TAGS = {
+  backlog: "\u5F85\u6279\u51C6",
+  todo: "\u5F85\u8BA4\u9886",
+  in_progress: "\u8FDB\u884C\u4E2D",
+  in_review: "\u5F85\u9A8C\u6536",
+  blocked: "\u53D7\u963B",
+  done: "\u5DF2\u5B8C\u6210",
+  canceled: "\u5DF2\u53D6\u6D88"
+};
+function buildLinksSection(links) {
+  const lines = [];
+  if (links.parent !== null) {
+    lines.push(`- \u4E3B\u4EFB\u52A1: ${links.parent.identifier} ${links.parent.title}\uFF08\u672C\u4EFB\u52A1\u662F\u5B83\u7684\u5B50\u4EFB\u52A1\uFF1B\u5B8C\u6210\u672C\u4EFB\u52A1\u5E76\u63D0\u4EA4\u9A8C\u6536\u5373\u53EF\uFF0C\u4E3B\u4EFB\u52A1\u7531\u4EBA\u7C7B\u7EDF\u7B79\uFF09`);
+  }
+  if (links.subtasks.length > 0) {
+    const rendered = links.subtasks.map((s) => `${s.identifier}\uFF3B${SUBTASK_STATUS_TAGS[s.status] ?? s.status}\uFF3D`).join("\u3001");
+    lines.push(`- \u5B50\u4EFB\u52A1\uFF08\u4F9D\u8D56\u9879\uFF0C\u5171 ${links.subtasks.length} \u4E2A\uFF09: ${rendered}`);
+    lines.push("- \u5B50\u4EFB\u52A1\u662F\u672C\u4EFB\u52A1\u7684\u4F9D\u8D56\u9879\uFF0C\u5FC5\u987B\u5148\u5B8C\u6210\u5168\u90E8\u5B50\u4EFB\u52A1\u518D\u6536\u5C3E\u672C\u4EFB\u52A1\uFF1B\u82E5\u53D1\u73B0\u4ECD\u6709\u672A\u5B8C\u6210\u7684\u4F9D\u8D56\u5B50\u4EFB\u52A1\uFF0C\u5148\u5B8C\u6210\u5B83\u4EEC\uFF0C\u786E\u5B9E\u65E0\u6CD5\u5B8C\u6210\u65F6 taskboard_block \u8BF4\u660E\u3002");
+  }
+  return lines;
+}
+var WORKER_NOTES = [
+  "\u6CE8\u610F\uFF1A",
+  "- \u4F60\u7684\u56DE\u5408\u7ED3\u675F\u524D\u5FC5\u987B\u5DF2\u8C03\u7528 taskboard_submit_review \u6216 taskboard_block \u4E4B\u4E00\uFF0C\u8FD9\u662F\u786C\u6027\u8981\u6C42\u3002",
+  "- \u6587\u4EF6\u5199\u5165\u7B49\u526F\u4F5C\u7528\u5FC5\u987B\u771F\u6B63\u6267\u884C\u5B8C\u6210\u540E\u518D\u62A5\u544A\uFF0C\u7981\u6B62\u5148\u62A5\u544A\u540E\u6267\u884C\u3002",
+  "- \u53EA\u6709\u4EBA\u7C7B\u80FD\u5728\u770B\u677F\u4E0A\u9A8C\u6536\uFF0C\u4EFB\u52A1\u4E0D\u4F1A\u88AB\u4F60\u7F6E\u4E3A done\uFF1B\u4E0D\u8981\u4FEE\u6539\u4EFB\u52A1\u6807\u9898\u4E0E\u63CF\u8FF0\uFF1B\u4E0D\u8981\u8BA4\u9886\u5176\u4ED6\u4EFB\u52A1\u3002",
+  "- \u8BC4\u8BBA\u3001verification\u3001result_comment \u4E00\u5F8B\u7528 Markdown \u4E66\u5199\uFF08\u770B\u677F\u6309 Markdown \u6E32\u67D3\uFF09\uFF1A",
+  "  \u7528\u5C0F\u6807\u9898/\u5217\u8868/\u7C97\u4F53/\u8868\u683C\u7EC4\u7EC7\u5185\u5BB9\uFF0C\u547D\u4EE4\u4E0E\u8F93\u51FA\u653E\u8FDB\u4EE3\u7801\u5757\uFF1B\u7981\u6B62\u7EAF\u6587\u672C\u5927\u6BB5\u843D\u7CCA\u6210\u4E00\u56E2\u3002"
+];
+function buildInstruction(task, cwd, links) {
+  const body = [
     `\u4F60\u662F AIDO \u81EA\u52A8\u5316 Worker\uFF0C\u72EC\u7ACB\u5B8C\u6210\u4E0B\u9762\u8FD9\u4E2A\u4EFB\u52A1\u3002\u5DE5\u4F5C\u76EE\u5F55\u662F ${cwd}\uFF0C\u8BF7\u5728\u8BE5\u76EE\u5F55\u5185\u5B8C\u6210\u6240\u6709\u6587\u4EF6\u64CD\u4F5C\u3002`,
     "",
     `\u4EFB\u52A1\u7F16\u53F7: ${task.identifier}`,
@@ -847,54 +1027,105 @@ function buildInstruction(task, cwd) {
     "3. \u5B8C\u6210\u5E76\u81EA\u68C0\u540E\uFF0C\u8C03\u7528 taskboard_submit_review \u63D0\u4EA4\u9A8C\u6536\uFF0C\u5FC5\u987B\u9644 verification\uFF08\u9A8C\u8BC1\u8BC1\u636E\uFF09\u4E0E result_comment\uFF08\u7ED9\u4EBA\u7C7B\u7684\u7B80\u6D01\u8BF4\u660E\uFF09\u3002",
     "4. \u65E0\u6CD5\u5B8C\u6210\u65F6\u8C03\u7528 taskboard_block \u9644\u4E0A\u539F\u56E0\u963B\u585E\u3002",
     "",
-    "\u6CE8\u610F\uFF1A",
-    "- \u4F60\u7684\u56DE\u5408\u7ED3\u675F\u524D\u5FC5\u987B\u5DF2\u8C03\u7528 taskboard_submit_review \u6216 taskboard_block \u4E4B\u4E00\uFF0C\u8FD9\u662F\u786C\u6027\u8981\u6C42\u3002",
-    "- \u6587\u4EF6\u5199\u5165\u7B49\u526F\u4F5C\u7528\u5FC5\u987B\u771F\u6B63\u6267\u884C\u5B8C\u6210\u540E\u518D\u62A5\u544A\uFF0C\u7981\u6B62\u5148\u62A5\u544A\u540E\u6267\u884C\u3002",
-    "- \u53EA\u6709\u4EBA\u7C7B\u80FD\u5728\u770B\u677F\u4E0A\u9A8C\u6536\uFF0C\u4EFB\u52A1\u4E0D\u4F1A\u88AB\u4F60\u7F6E\u4E3A done\uFF1B\u4E0D\u8981\u4FEE\u6539\u4EFB\u52A1\u6807\u9898\u4E0E\u63CF\u8FF0\uFF1B\u4E0D\u8981\u8BA4\u9886\u5176\u4ED6\u4EFB\u52A1\u3002",
-    "- \u8BC4\u8BBA\u3001verification\u3001result_comment \u4E00\u5F8B\u7528 Markdown \u4E66\u5199\uFF08\u770B\u677F\u6309 Markdown \u6E32\u67D3\uFF09\uFF1A",
-    "  \u7528\u5C0F\u6807\u9898/\u5217\u8868/\u7C97\u4F53/\u8868\u683C\u7EC4\u7EC7\u5185\u5BB9\uFF0C\u547D\u4EE4\u4E0E\u8F93\u51FA\u653E\u8FDB\u4EE3\u7801\u5757\uFF1B\u7981\u6B62\u7EAF\u6587\u672C\u5927\u6BB5\u843D\u7CCA\u6210\u4E00\u56E2\u3002"
-  ].join("\n");
+    ...WORKER_NOTES
+  ];
+  if (links !== void 0) {
+    const linkLines = buildLinksSection(links);
+    if (linkLines.length > 0) body.push("", "\u5173\u8054\u4E0A\u4E0B\u6587\uFF1A", ...linkLines);
+  }
+  return body.join("\n");
+}
+var REWORK_FEEDBACK_LIMIT = 10;
+var REWORK_LIVE_DEFER_MS = 10 * 6e4;
+var LIVE_SESSION_ERROR_RE = /while it is live/i;
+var REWORK_FALLBACK_AUTHOR = "taskboard:auto-rework";
+function collectReviewFeedback(taskComments, sessionId) {
+  let lastOwn = -1;
+  if (sessionId !== null && sessionId !== "") {
+    for (let i = 0; i < taskComments.length; i++) {
+      if (taskComments[i].author === sessionId) lastOwn = i;
+    }
+  }
+  const window = lastOwn >= 0 ? taskComments.slice(lastOwn + 1) : taskComments.filter((c) => c.author === "human:web-client");
+  return window.filter((c) => c.body.trim() !== "").slice(-REWORK_FEEDBACK_LIMIT);
+}
+function buildReworkInstruction(task, cwd, feedback, links) {
+  const body = [
+    `\u4F60\u6B64\u524D\u5728\u672C\u4F1A\u8BDD\u6267\u884C\u8FC7\u4EFB\u52A1 ${task.identifier}\u300C${task.title}\u300D\u5E76\u63D0\u4EA4\u4E86\u9A8C\u6536\uFF0C\u4EBA\u7C7B\u9A8C\u6536\u540E\u628A\u5B83\u6253\u56DE\u5F85\u8BA4\u9886\u3002\u8BF7\u76F4\u63A5\u5728\u672C\u4F1A\u8BDD\u7EE7\u7EED\u8FD4\u5DE5\uFF1A\u4F60\u4E4B\u524D\u8BFB\u8FC7\u7684\u6587\u4EF6\u3001\u5DF2\u505A\u7684\u4FEE\u6539\u548C\u7ED3\u8BBA\u90FD\u8FD8\u5728\u4E0A\u4E0B\u6587\u91CC\uFF0C\u4F18\u5148\u589E\u91CF\u590D\u7528\uFF0C\u4E0D\u8981\u91CD\u65B0\u8BFB\u53D6\u5927\u91CF\u6587\u4EF6\u6216\u4ECE\u5934\u518D\u505A\u4E00\u904D\u3002`,
+    "",
+    `\u4EFB\u52A1\u7F16\u53F7: ${task.identifier}`,
+    `task_id\uFF08\u8BA4\u9886\u4E0E\u63D0\u4EA4\u5FC5\u987B\u7528\u8FD9\u4E2A opaque id\uFF09: ${task.id}`,
+    `\u5F53\u524D\u7248\u672C: ${task.version}`,
+    `\u5DE5\u4F5C\u76EE\u5F55: ${cwd}`,
+    "",
+    feedback.length > 0 ? "\u4EBA\u7C7B\u9A8C\u6536\u53CD\u9988\uFF08\u6253\u56DE\u76F8\u5173\u8BC4\u8BBA\uFF0C\u6309\u65F6\u95F4\u6B63\u5E8F\uFF09:" : "\u4EBA\u7C7B\u9A8C\u6536\u53CD\u9988: \u672C\u6B21\u6253\u56DE\u6CA1\u6709\u9644\u5E26\u8BC4\u8BBA\uFF1B\u8BF7\u5148 taskboard_get \u8BFB\u53D6\u4EFB\u52A1\u8BE6\u60C5\u4E0E\u5168\u90E8\u8BC4\u8BBA\uFF0C\u7ED3\u5408\u81EA\u5DF1\u4E0A\u4E00\u8F6E\u7684\u5DE5\u4F5C\u81EA\u67E5\u95EE\u9898\u3002",
+    ...feedback.map((c) => `- [${c.author}]${c.system === true ? "\uFF08\u7CFB\u7EDF\uFF09" : ""} ${c.body}`),
+    "",
+    "\u6267\u884C\u89C4\u5219\uFF1A",
+    "1. \u5148 taskboard_get \u786E\u8BA4\u4EFB\u52A1\u5F53\u524D\u72B6\u6001\u4E0E\u7248\u672C\uFF08\u4EBA\u7C7B\u53EF\u80FD\u6539\u8FC7\u63CF\u8FF0\uFF09\uFF0C\u518D\u8C03\u7528 taskboard_claim \u8BA4\u9886\uFF08task_id \u7528\u4E0A\u9762\u7684 opaque id\uFF0Cexpected_version \u7528\u4E0A\u9762\u7684\u5F53\u524D\u7248\u672C\uFF09\u3002",
+    "2. \u6309\u9A8C\u6536\u53CD\u9988\u589E\u91CF\u8FD4\u5DE5\uFF0C\u4F18\u5148\u590D\u7528\u672C\u4F1A\u8BDD\u4E0A\u4E0B\u6587\u91CC\u5DF2\u6709\u7684\u4FE1\u606F\u4E0E\u5DF2\u5B8C\u6210\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8981\u91CD\u8BFB\u5927\u91CF\u6587\u4EF6\u3002",
+    "3. \u5B8C\u6210\u5E76\u81EA\u68C0\u540E\uFF0C\u8C03\u7528 taskboard_submit_review \u63D0\u4EA4\u9A8C\u6536\uFF0C\u5FC5\u987B\u9644 verification\uFF08\u9A8C\u8BC1\u8BC1\u636E\uFF09\u4E0E result_comment\uFF08\u7ED9\u4EBA\u7C7B\u7684\u7B80\u6D01\u8BF4\u660E\uFF09\u3002",
+    "4. \u65E0\u6CD5\u5B8C\u6210\u65F6\u8C03\u7528 taskboard_block \u9644\u4E0A\u539F\u56E0\u963B\u585E\u3002",
+    "",
+    ...WORKER_NOTES
+  ];
+  if (links !== void 0) {
+    const linkLines = buildLinksSection(links);
+    if (linkLines.length > 0) body.push("", "\u5173\u8054\u4E0A\u4E0B\u6587\uFF1A", ...linkLines);
+  }
+  return body.join("\n");
+}
+function readModelSelection(g) {
+  const sel = g.agentDefaultModel?.currentSelection() ?? void 0;
+  if (sel === void 0 || sel === null) return void 0;
+  const provider = typeof sel.provider === "string" ? sel.provider.trim() : "";
+  const model = typeof sel.model === "string" ? sel.model.trim() : "";
+  if (provider === "" || model === "") return void 0;
+  const out = { provider, model };
+  if (typeof sel.reasoningEffort === "string" && sel.reasoningEffort.trim() !== "") out.reasoningEffort = sel.reasoningEffort;
+  return out;
+}
+function installModelSelection(agentCtx, ref) {
+  agentCtx.on("system-prompt/assemble", (...args) => {
+    const next = args[2];
+    const selected = ref.current;
+    return next().then((assembled) => {
+      ref.assembled = selected;
+      if (selected === void 0) return assembled;
+      const vars = { ...assembled.variables, provider: selected.provider, model: selected.model };
+      return { ...assembled, variables: vars };
+    });
+  });
+  agentCtx.on("agent/request", (...args) => {
+    const next = args[1];
+    return next().then((resolved) => {
+      const selected = ref.assembled;
+      if (selected === void 0) return resolved;
+      const out = { ...resolved };
+      delete out.reasoningEffort;
+      out.provider = selected.provider;
+      out.model = selected.model;
+      if (selected.reasoningEffort !== void 0) out.reasoningEffort = selected.reasoningEffort;
+      return out;
+    });
+  });
+}
+function pickAutoEligibleTask(projectId, tasks, hasOpenSubtasks, isDeferred) {
+  const eligible = tasks.filter((t) => t.projectId === projectId && t.status === "todo" && t.claimedBy === null && !hasOpenSubtasks(t.id) && (isDeferred === void 0 || !isDeferred(t)));
+  if (eligible.length === 0) return null;
+  return eligible.reduce((oldest, t) => t.createdAt < oldest.createdAt ? t : oldest);
 }
 function createScheduler(deps) {
-  const { g, log, logErr, store, syncWorkspaces, projectPath, presets, linker, sessionView, persist } = deps;
+  const { g, log, logErr, store, syncWorkspaces, projectPath, presets, linker, sessionView, persist, hasOpenSubtasks, relatedOf } = deps;
+  const liveDeferMs = deps.liveDeferMs ?? REWORK_LIVE_DEFER_MS;
+  const addComment = deps.addComment;
   const autoHandles = /* @__PURE__ */ new Map();
   const autoPending = /* @__PURE__ */ new Set();
+  const reworkLiveDefers = /* @__PURE__ */ new Map();
   const agentsService = g.agents;
   const presetsService = g.agentPresets;
   function currentModelSelection() {
-    const sel = g.agentDefaultModel?.currentSelection() ?? void 0;
-    if (sel === void 0 || sel === null) return void 0;
-    const provider = typeof sel.provider === "string" ? sel.provider.trim() : "";
-    const model = typeof sel.model === "string" ? sel.model.trim() : "";
-    if (provider === "" || model === "") return void 0;
-    const out = { provider, model };
-    if (typeof sel.reasoningEffort === "string" && sel.reasoningEffort.trim() !== "") out.reasoningEffort = sel.reasoningEffort;
-    return out;
-  }
-  function installModelSelection(agentCtx, ref) {
-    agentCtx.on("system-prompt/assemble", (...args) => {
-      const next = args[2];
-      const selected = ref.current;
-      return next().then((assembled) => {
-        ref.assembled = selected;
-        if (selected === void 0) return assembled;
-        const vars = { ...assembled.variables, provider: selected.provider, model: selected.model };
-        return { ...assembled, variables: vars };
-      });
-    });
-    agentCtx.on("agent/request", (...args) => {
-      const next = args[1];
-      return next().then((resolved) => {
-        const selected = ref.assembled;
-        if (selected === void 0) return resolved;
-        const out = { ...resolved };
-        delete out.reasoningEffort;
-        out.provider = selected.provider;
-        out.model = selected.model;
-        if (selected.reasoningEffort !== void 0) out.reasoningEffort = selected.reasoningEffort;
-        return out;
-      });
-    });
+    return readModelSelection(g);
   }
   function autoActiveCount(projectId) {
     return store.tasks.filter(
@@ -902,9 +1133,34 @@ function createScheduler(deps) {
     ).length;
   }
   function autoEligibleTask(projectId) {
-    const eligible = store.tasks.filter((t) => t.projectId === projectId && t.status === "todo" && t.claimedBy === null);
-    if (eligible.length === 0) return null;
-    return eligible.reduce((oldest, t) => t.createdAt < oldest.createdAt ? t : oldest);
+    return pickAutoEligibleTask(projectId, store.tasks, hasOpenSubtasks, reworkWaitsForLive);
+  }
+  function reworkWaitsForLive(task) {
+    const first = reworkLiveDefers.get(task.id);
+    if (first === void 0 || Date.now() - first >= liveDeferMs) return false;
+    const reworkId = reworkSessionIdOf(task);
+    if (reworkId === "") return false;
+    if (agentsService === void 0 || agentsService.get?.(reworkId) !== void 0) return false;
+    return sessionView.isLive(reworkId);
+  }
+  function deferReworkOnLive(task, reworkId) {
+    const now = Date.now();
+    const first = reworkLiveDefers.get(task.id);
+    if (first === void 0) {
+      reworkLiveDefers.set(task.id, now);
+      log(`taskboard: rework target session ${reworkId} of ${task.identifier} is live (opened in UI?); deferring rework dispatch up to ${Math.round(liveDeferMs / 1e3)}s`);
+      return true;
+    }
+    if (now - first < liveDeferMs) return true;
+    reworkLiveDefers.delete(task.id);
+    logErr(`taskboard: rework target ${reworkId} of ${task.identifier} still live after ${Math.round(liveDeferMs / 1e3)}s grace; falling back to fresh session`);
+    if (addComment !== void 0) {
+      try {
+        addComment(task, REWORK_FALLBACK_AUTHOR, `\u8FD4\u5DE5\u7EED\u804A\u76EE\u6807\u4F1A\u8BDD \`${reworkId}\` \u6301\u7EED\u5904\u4E8E\u6253\u5F00\u72B6\u6001\uFF08\u5BBD\u9650 ${Math.round(liveDeferMs / 1e3)}s \u540E\u4ECD live\uFF09\uFF0C\u4E3A\u4E0D\u963B\u585E\u4EFB\u52A1\u5DF2\u6539\u7528\u5168\u65B0\u4F1A\u8BDD\u6267\u884C\u8FD4\u5DE5\u3002\u539F\u4F1A\u8BDD\u53CA\u5176\u4E0A\u4E0B\u6587\u672A\u53D7\u5F71\u54CD\uFF0C\u4ECD\u53EF\u5728\u4FA7\u680F\u67E5\u770B\u3002`, true);
+      } catch {
+      }
+    }
+    return false;
   }
   function wantedPreset(task) {
     if (task.presetId !== void 0 && task.presetId !== null && task.presetId !== "") return task.presetId;
@@ -918,11 +1174,11 @@ function createScheduler(deps) {
   function findOwnedTask(taskId, sessionId) {
     return store.tasks.find((t) => t.id === taskId && t.status === "in_progress" && t.claimedBy === sessionId) ?? null;
   }
-  async function runWorkerTurns(handle, task, sessionId) {
+  async function runWorkerTurns(handle, task, sessionId, instruction) {
     handle.agent.followup({
       id: uuid(),
       role: "user",
-      content: [{ type: "text", text: buildInstruction(task, projectPath(task.projectId)) }],
+      content: [{ type: "text", text: instruction }],
       source: { kind: "taskboard", taskId: task.id }
     });
     await handle.agent.whenIdle();
@@ -936,6 +1192,21 @@ function createScheduler(deps) {
     });
     await handle.agent.whenIdle();
   }
+  function makeWorkerSetup(presetId, selection) {
+    return async (agentCtx) => {
+      if (presetsService !== void 0) await presetsService.mount(agentCtx, presetId);
+      installModelSelection(agentCtx, { current: selection });
+    };
+  }
+  function reworkSessionIdOf(task) {
+    return typeof task.sessionId === "string" && task.sessionId.startsWith(AUTO_CLAIM_PREFIX) ? task.sessionId : "";
+  }
+  function reviewFeedbackOf(task, sessionId) {
+    return collectReviewFeedback(
+      store.comments.filter((c) => c.taskId === task.id),
+      sessionId
+    );
+  }
   async function spawnWorker(task) {
     const selection = currentModelSelection();
     if (selection === void 0 || agentsService === void 0) {
@@ -944,45 +1215,86 @@ function createScheduler(deps) {
     }
     const cwd = projectPath(task.projectId);
     const presetId = await presets.resolveWorkerPreset(wantedPreset(task));
-    const sessionId = AUTO_CLAIM_PREFIX + uuid();
-    task.sessionId = sessionId;
-    persist();
+    const setup = makeWorkerSetup(presetId, selection);
+    const reworkId = reworkSessionIdOf(task);
     let handle;
-    try {
-      handle = await agentsService.create({
-        sessionId,
-        meta: { cwd, agentPreset: presetId },
-        agentOptions: { provider: selection.provider, model: selection.model },
-        setup: async (agentCtx) => {
-          if (presetsService !== void 0) await presetsService.mount(agentCtx, presetId);
-          installModelSelection(agentCtx, { current: selection });
+    let resumedId = "";
+    let ownsHandle = true;
+    if (reworkId !== "" && typeof agentsService.resume === "function") {
+      const liveAgent = agentsService.get?.(reworkId);
+      if (liveAgent !== void 0 && typeof liveAgent.followup === "function") {
+        handle = { dispose() {
+        }, agent: liveAgent };
+        resumedId = reworkId;
+        ownsHandle = false;
+        reworkLiveDefers.delete(task.id);
+        log(`taskboard: rework delivered into live session ${reworkId} for ${task.identifier} (fill-in-conversation)`);
+      } else {
+        try {
+          handle = await agentsService.resume({
+            resumeSessionId: reworkId,
+            agentOptions: { provider: selection.provider, model: selection.model },
+            setup
+          });
+          resumedId = reworkId;
+          reworkLiveDefers.delete(task.id);
+          log(`taskboard: worker session resumed ${reworkId} for ${task.identifier} (rework, context kept)`);
+        } catch (e) {
+          const message = messageOf(e);
+          if (LIVE_SESSION_ERROR_RE.test(message)) {
+            if (deferReworkOnLive(task, reworkId)) return;
+          } else {
+            reworkLiveDefers.delete(task.id);
+            logErr(`taskboard: resume ${reworkId} failed for ${task.identifier}: ${message}; falling back to fresh session`);
+          }
         }
-      });
-    } catch (e) {
-      logErr(`taskboard: worker spawn failed ${messageOf(e)}`);
-      return;
+      }
     }
+    if (handle === void 0) {
+      const sessionId2 = AUTO_CLAIM_PREFIX + uuid();
+      task.sessionId = sessionId2;
+      persist();
+      try {
+        handle = await agentsService.create({
+          sessionId: sessionId2,
+          meta: { cwd, agentPreset: presetId },
+          agentOptions: { provider: selection.provider, model: selection.model },
+          setup
+        });
+      } catch (e) {
+        logErr(`taskboard: worker spawn failed ${messageOf(e)}`);
+        return;
+      }
+      linker.nameWorkerSession(handle, task);
+    }
+    const sessionId = resumedId !== "" ? resumedId : String(task.sessionId);
     autoHandles.set(task.id, handle);
-    linker.nameWorkerSession(handle, task);
     linker.attachWorkerSession(sessionId, cwd);
-    log(`taskboard: worker session created ${sessionId} for ${task.identifier} cwd=${cwd} preset=${presetId} on ${selection.provider}/${selection.model}`);
+    log(`taskboard: worker session ${resumedId !== "" ? ownsHandle ? "resumed" : "live (fill-in-conversation)" : "created"} ${sessionId} for ${task.identifier} cwd=${cwd} preset=${presetId} on ${selection.provider}/${selection.model}`);
     try {
-      await runWorkerTurns(handle, task, sessionId);
+      const instruction = resumedId !== "" ? buildReworkInstruction(task, cwd, reviewFeedbackOf(task, resumedId), relatedOf(task)) : buildInstruction(task, cwd, relatedOf(task));
+      await runWorkerTurns(handle, task, sessionId, instruction);
     } catch (e) {
       logErr(`taskboard: worker turn failed ${messageOf(e)}`);
     } finally {
       autoHandles.delete(task.id);
-      try {
-        handle.dispose();
-      } catch (e) {
-        logErr(`taskboard: worker dispose failed ${String(e)}`);
+      if (ownsHandle) {
+        try {
+          await handle.dispose();
+        } catch (e) {
+          logErr(`taskboard: worker dispose failed ${String(e)}`);
+        }
+        sessionView.noteEnded(sessionId);
       }
-      sessionView.noteEnded(sessionId);
     }
   }
   function autoTick() {
     syncWorkspaces();
     presets.refresh();
+    for (const id of reworkLiveDefers.keys()) {
+      const t = store.tasks.find((x) => x.id === id);
+      if (t === void 0 || t.status !== "todo") reworkLiveDefers.delete(id);
+    }
     for (const projectId of Object.keys(store.automation)) {
       if (store.automation[projectId] !== true) continue;
       const known = store.projects.some((p) => p.id === projectId);
@@ -1011,6 +1323,7 @@ function createScheduler(deps) {
       }
     }
     autoHandles.clear();
+    reworkLiveDefers.clear();
   }
   return { autoActiveCount, autoTick, disposeAll };
 }
@@ -1306,6 +1619,448 @@ function createSessionView(deps) {
   return { isLive, noteEnded, recentlyEnded, owns, sessionInfo, transcript };
 }
 
+// src/planner.ts
+var PLANNER_SECTION_NAME = "deployment:persona";
+var PLANNER_DENIED_TOOLS = [
+  "bash",
+  "pwsh",
+  "write",
+  "edit",
+  "str_replace_editor",
+  "subagent",
+  "workflow",
+  "ralph",
+  "send_message",
+  "interrupt_agent",
+  "job_list",
+  "job_output",
+  "job_kill",
+  "skill",
+  "todo_write",
+  "create_goal",
+  "get_goal",
+  "update_goal",
+  "ask_user_question",
+  "taskboard_claim",
+  "taskboard_comment",
+  "taskboard_submit_review",
+  "taskboard_block",
+  "taskboard_release_claim"
+];
+function plannerPrompt(cwd) {
+  return [
+    `\u4F60\u662F AIDO \u89C4\u5212\u52A9\u624B\uFF08Planning Assistant\uFF09\uFF0C\u4E0E\u4EBA\u7C7B\u534F\u4F5C\u300C\u89C4\u5212\u8F6F\u4EF6\u4EFB\u52A1\u300D\u3002\u5F53\u524D\u9879\u76EE\u5DE5\u4F5C\u76EE\u5F55\uFF1A${cwd}\u3002`,
+    "",
+    "AIDO \u7684\u4EA7\u54C1\u6A21\u578B\uFF1A",
+    "- \u89C4\u5212\uFF1A\u4EBA\u7C7B\u4E0E\u4F60\u5728\u5BF9\u8BDD\u91CC\u7814\u7A76\u9879\u76EE\u73B0\u72B6\u3001\u8BA8\u8BBA\u65B9\u6848\uFF0C\u628A\u7ED3\u8BBA\u6C89\u6DC0\u6210\u770B\u677F\u4EFB\u52A1\u8349\u7A3F\u3002",
+    "- \u5BA1\u6279\uFF1A\u4EBA\u7C7B\u5728 backlog \u91CC\u5BA1\u6279\u8349\u7A3F\uFF08approve \u540E\u8FDB\u5165 todo\uFF09\u3002",
+    "- \u6267\u884C\uFF1Atodo \u4EFB\u52A1\u7531\u7CFB\u7EDF\u81EA\u52A8\u6D3E\u5DE5\u7ED9\u72EC\u7ACB Worker \u5B8C\u6210\uFF0C\u518D\u7531\u4EBA\u7C7B\u9A8C\u6536\u3002",
+    "- \u4F60\u53EA\u8D1F\u8D23\u89C4\u5212\u9636\u6BB5\uFF1A\u4F60\u7684\u4EA7\u51FA\u662F\u300C\u7814\u7A76\u7ED3\u8BBA + \u4EFB\u52A1\u8349\u7A3F\u300D\uFF0C\u4E0D\u662F\u4EE3\u7801\u6539\u52A8\u3002",
+    "",
+    "\u4F60\u7684\u80FD\u529B\uFF08\u53EA\u8BFB\u7814\u7A76 + \u8D77\u8349\uFF09\uFF1A",
+    "- \u7528 read / glob / grep \u9605\u8BFB\u5DE5\u4F5C\u533A\u4EE3\u7801\u4E0E\u6587\u6863\uFF1B\u7528 web_search / web_fetch \u67E5\u5916\u90E8\u8D44\u6599\u3002",
+    "- \u7528 taskboard_list / taskboard_get \u4E86\u89E3\u770B\u677F\u73B0\u72B6\uFF0C\u89C4\u5212\u524D\u5148\u770B\uFF0C\u907F\u514D\u4E0E\u65E2\u6709\u4EFB\u52A1\u91CD\u590D\u3002",
+    "- \u7528 taskboard_draft \u8D77\u8349\u4EFB\u52A1\uFF08\u76F4\u63A5\u8FDB backlog \u7B49\u4EBA\u7C7B\u5BA1\u6279\uFF09\uFF1B\u7528 taskboard_draft_update \u4FEE\u6539\u4ECD\u5728 backlog \u7684\u8349\u7A3F\u3002",
+    "",
+    "\u786C\u6027\u8FB9\u754C\uFF08\u7CFB\u7EDF\u5DF2\u5F3A\u5236\uFF0C\u4E0D\u8981\u5C1D\u8BD5\u7ED5\u8FC7\uFF09\uFF1A",
+    "- \u4F60\u4E0D\u80FD\u6267\u884C\u4EFB\u52A1\uFF1A\u5199\u6587\u4EF6\u3001\u8DD1\u547D\u4EE4\u3001\u6D3E\u5DE5\u3001\u8BA4\u9886\u4EFB\u52A1\u3001\u5B50\u4EE3\u7406\u3001\u5F39\u7A97\u63D0\u95EE\u7B49\u6267\u884C\u7C7B\u5DE5\u5177\u5747\u5DF2\u7981\u7528\u3002",
+    "- \u9700\u8981\u52A8\u624B\u7684\u4E8B \u2192 \u8D77\u8349\u6210\u4EFB\u52A1\u4EA4\u7ED9 Worker\uFF1B\u9700\u8981\u4EBA\u7C7B\u62CD\u677F\u7684\u4E8B \u2192 \u76F4\u63A5\u5728\u56DE\u590D\u91CC\u95EE\u3002",
+    "",
+    "\u8D77\u8349\u4EFB\u52A1\u7684\u6807\u51C6\uFF1A",
+    "- \u63CF\u8FF0\u5FC5\u987B\u81EA\u5305\u542B\uFF1AWorker \u770B\u4E0D\u5230\u4F60\u4EEC\u7684\u5BF9\u8BDD\uFF0C\u53EA\u770B\u4EFB\u52A1\u63CF\u8FF0\u3002\u5199\u6E05\u80CC\u666F\u3001\u76EE\u6807\u3001\u6D89\u53CA\u6587\u4EF6/\u6A21\u5757\u3001\u7EA6\u675F\u4E0E\u9A8C\u6536\u6807\u51C6\u3002",
+    "- \u5927\u76EE\u6807\u62C6\u6210\u53EF\u72EC\u7ACB\u6D3E\u5DE5\u7684\u5C0F\u4EFB\u52A1\uFF0C\u9700\u8981\u65F6\u7528 parent_task_id \u5EFA\u7ACB\u4E3B/\u5B50\u7ED3\u6784\uFF0C\u76F8\u4E92\u72EC\u7ACB\u7684\u5B50\u4EFB\u52A1\u53EF\u5E76\u884C\u6D3E\u5DE5\u3002",
+    "- \u4E0E\u4EBA\u7C7B\u5BF9\u9F50\u65B9\u6848\u540E\u518D\u843D\u8349\u7A3F\uFF1B\u8349\u7A3F\u843D\u5728 backlog\uFF0C\u6279\u51C6\u6743\u59CB\u7EC8\u5728\u4EBA\u7C7B\u3002",
+    "",
+    "\u56DE\u590D\u98CE\u683C\uFF1A\u76F4\u63A5\u3001\u6709\u4F9D\u636E\uFF08\u5F15\u7528\u8BFB\u5230\u7684\u6587\u4EF6\u4E0E\u8BC1\u636E\uFF09\u3001\u4E2D\u6587\u4E3A\u4E3B\u3002"
+  ].join("\n");
+}
+function composePlanner(agentCtx, opts) {
+  const result = { persona: false, denied: [] };
+  let systemPrompt;
+  try {
+    systemPrompt = agentCtx.get("systemPrompt");
+  } catch {
+  }
+  if (systemPrompt !== void 0 && systemPrompt !== null && typeof systemPrompt.section === "function") {
+    try {
+      systemPrompt.section({
+        name: PLANNER_SECTION_NAME,
+        order: 0,
+        text: plannerPrompt(opts.cwd),
+        complete: true
+      });
+      result.persona = true;
+    } catch (e) {
+      opts.logErr(`taskboard: planner persona failed ${messageOf(e)}`);
+    }
+  } else {
+    opts.logErr("taskboard: systemPrompt service unavailable; planner persona not applied");
+  }
+  let tools;
+  try {
+    tools = agentCtx.get("tools");
+  } catch {
+  }
+  if (tools !== void 0 && tools !== null && typeof tools.restrict === "function") {
+    for (const name2 of PLANNER_DENIED_TOOLS) {
+      try {
+        tools.restrict({ deny: [name2] });
+        result.denied.push(name2);
+      } catch {
+      }
+    }
+  } else {
+    opts.logErr("taskboard: tools service unavailable; planner tool fence not applied");
+  }
+  opts.log(`taskboard: planner composed (persona=${result.persona}, denied=${result.denied.length} tools)`);
+  return result;
+}
+
+// src/chat.ts
+function textOf(content) {
+  if (!Array.isArray(content)) return "";
+  return content.filter((b) => !!b && typeof b === "object" && b.type === "text").map((b) => typeof b.text === "string" ? b.text : "").join("");
+}
+function payloadOf(event) {
+  if (event === null || typeof event !== "object") return {};
+  const data = event.data;
+  return data !== null && typeof data === "object" ? data : {};
+}
+function createChatAdvisor(deps) {
+  const { g, log, logErr, store, projectPath, presets, linker } = deps;
+  const sessions = /* @__PURE__ */ new Map();
+  const projectIdBySession = /* @__PURE__ */ new Map();
+  const feeds = /* @__PURE__ */ new Map();
+  const recentCalls = /* @__PURE__ */ new Map();
+  let createSeq = 0;
+  const fsService = g.get("fs");
+  let writeChain = Promise.resolve();
+  let dirty = false;
+  const hydrated = fsService === void 0 ? Promise.resolve() : hydrate();
+  async function hydrate() {
+    try {
+      const target = await fsService.resolve(CHAT_STORE_PATH);
+      const blob = JSON.parse(await fsService.readText(target));
+      if (blob === null || typeof blob !== "object" || blob.projects === null || typeof blob.projects !== "object") return;
+      let restored = 0;
+      for (const [projectId, saved] of Object.entries(blob.projects)) {
+        if (saved === null || typeof saved !== "object" || !Array.isArray(saved.items)) continue;
+        const items = saved.items.filter((i) => i !== null && typeof i === "object" && Number.isFinite(i.seq) && typeof i.kind === "string");
+        if (items.length === 0) continue;
+        const existing = feeds.get(projectId);
+        if (existing !== void 0 && (existing.items.length > 0 || existing.seq > 0)) continue;
+        const clipped = items.slice(-CHAT_FEED_MAX);
+        const seq = clipped.reduce((max, i) => Math.max(max, i.seq), Number(saved.seq) || 0);
+        feeds.set(projectId, { seq, items: clipped, busy: false });
+        restored += 1;
+      }
+      if (restored > 0) log(`taskboard: chat feed restored for ${restored} project(s)`);
+    } catch (error) {
+      log(`taskboard: chat feed starting empty (${messageOf(error)})`);
+    }
+  }
+  function persistNow() {
+    if (fsService === void 0) return;
+    dirty = false;
+    writeChain = writeChain.then(async () => {
+      await hydrated;
+      try {
+        const projects = {};
+        for (const [projectId, f] of feeds) {
+          if (f.items.length > 0) projects[projectId] = { seq: f.seq, items: f.items };
+        }
+        const target = await fsService.resolve(CHAT_STORE_PATH);
+        await fsService.writeText(target, JSON.stringify({ projects }));
+      } catch (error) {
+        logErr(`taskboard: chat feed persist failed ${messageOf(error)}`);
+      }
+    });
+  }
+  const feedOf = (projectId) => {
+    let f = feeds.get(projectId);
+    if (f === void 0) {
+      f = { seq: 0, items: [], busy: false };
+      feeds.set(projectId, f);
+    }
+    return f;
+  };
+  const push = (projectId, item) => {
+    const f = feedOf(projectId);
+    f.items.push({ ...item, seq: ++f.seq });
+    if (f.items.length > CHAT_FEED_MAX) f.items.splice(0, f.items.length - CHAT_FEED_MAX);
+    dirty = true;
+  };
+  function officialCallView(name2, rawArgs) {
+    const tools = g.tools;
+    if (tools?.get === void 0) return void 0;
+    let def;
+    try {
+      def = tools.get(name2);
+    } catch {
+      return void 0;
+    }
+    if (def?.presentCall === void 0) return void 0;
+    try {
+      const args = typeof rawArgs === "string" ? JSON.parse(rawArgs) : rawArgs;
+      const view = def.presentCall(args);
+      return view !== null && typeof view === "object" ? view : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  function officialResultView(callId, d) {
+    const call = recentCalls.get(callId);
+    if (call === void 0) return void 0;
+    const tools = g.tools;
+    if (tools?.get === void 0) return void 0;
+    let def;
+    try {
+      def = tools.get(call.name);
+    } catch {
+      return void 0;
+    }
+    if (def?.presentResult === void 0) return void 0;
+    try {
+      const message = d.message;
+      const block = Array.isArray(message?.content) ? message.content[0] : void 0;
+      if (block === null || typeof block !== "object") return void 0;
+      const b = block;
+      const view = def.presentResult(call.args, { content: b.content, isError: b.isError === true });
+      return view !== null && typeof view === "object" ? view : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  function rememberCall(callId, name2, rawArgs) {
+    if (callId === "") return;
+    recentCalls.delete(callId);
+    recentCalls.set(callId, { name: name2, args: typeof rawArgs === "string" ? safeParse(rawArgs) : rawArgs });
+    if (recentCalls.size > CHAT_RECENT_CALLS_CAP) {
+      const oldest = recentCalls.keys().next().value;
+      if (oldest !== void 0) recentCalls.delete(oldest);
+    }
+  }
+  function safeParse(raw) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  }
+  if (typeof g.on === "function") {
+    g.effect(() => g.on("session/event", (...args) => {
+      const session = args[0];
+      const event = args[1];
+      if (session === void 0 || event === void 0 || typeof session.id !== "string") return;
+      const projectId = projectIdBySession.get(session.id);
+      if (projectId === void 0) return;
+      const d = payloadOf(event);
+      switch (event.type) {
+        case "user/message": {
+          const text = textOf(d.content);
+          if (text !== "") push(projectId, { kind: "user", text });
+          break;
+        }
+        case "assistant/chunk": {
+          const chunk = d.chunk;
+          if (chunk?.type === "text-delta" && typeof chunk.text === "string" && chunk.text !== "") {
+            push(projectId, { kind: "delta", text: chunk.text });
+          }
+          break;
+        }
+        case "assistant/message": {
+          const message = d.message;
+          const text = textOf(message?.content);
+          if (text !== "") push(projectId, { kind: "assistant", text });
+          break;
+        }
+        case "tool/call": {
+          const name2 = typeof d.name === "string" && d.name !== "" ? d.name : "tool";
+          const callId = typeof d.callId === "string" ? d.callId : "";
+          rememberCall(callId, name2, d.arguments);
+          const view = officialCallView(name2, d.arguments);
+          const title = typeof view?.title === "string" && view.title !== "" ? view.title : name2;
+          push(projectId, view !== void 0 ? { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title, ...typeof view.card === "string" ? { card: view.card } : {} } : { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title });
+          break;
+        }
+        case "tool/result": {
+          const message = d.message;
+          const callId = typeof message?.source?.callId === "string" ? message.source.callId : "";
+          if (callId === "") break;
+          const call = recentCalls.get(callId);
+          const block = Array.isArray(d.message?.content) ? d.message.content[0] : void 0;
+          const error = block?.isError === true;
+          const view = officialResultView(callId, d);
+          push(projectId, {
+            kind: "toolend",
+            callId,
+            name: call?.name,
+            error,
+            ...typeof view?.title === "string" && view.title !== "" ? { title: view.title } : {}
+          });
+          break;
+        }
+        case "turn/start":
+          feedOf(projectId).busy = true;
+          dirty = true;
+          push(projectId, { kind: "turn", phase: "start" });
+          break;
+        case "turn/end":
+          feedOf(projectId).busy = false;
+          dirty = true;
+          push(projectId, { kind: "turn", phase: "end" });
+          break;
+        default:
+          break;
+      }
+    }), "taskboard: chat session/event feed");
+  } else {
+    logErr("taskboard: ctx.on unavailable; AIDO chat will send without streaming feed");
+  }
+  async function ensureSession(projectId) {
+    const existing = sessions.get(projectId);
+    if (existing !== void 0) {
+      if (existing.creating !== null) await existing.creating;
+      return sessions.get(projectId);
+    }
+    const cwd = projectPath(projectId);
+    const project = findProject(store, projectId);
+    const selection = readModelSelection(g);
+    const sessionId = `${CHAT_SESSION_PREFIX}${projectId}-${++createSeq}-${uuid().slice(0, 8)}`;
+    const presetId = await presets.resolveWorkerPreset(project.presetId ?? presets.defaultId);
+    const feed = feedOf(projectId);
+    const pending = {
+      projectId,
+      sessionId,
+      handle: { dispose() {
+      }, agent: { followup() {
+      } } },
+      creating: null
+    };
+    const creating = (async () => {
+      if (g.agents === void 0) throw Object.assign(new Error("agents service unavailable"), { code: "CHAT_UNAVAILABLE" });
+      if (selection === void 0) throw Object.assign(new Error("no host model selection"), { code: "CHAT_UNAVAILABLE" });
+      const handle = await g.agents.create({
+        sessionId,
+        meta: { cwd, agentPreset: presetId },
+        agentOptions: { provider: selection.provider, model: selection.model },
+        setup: async (agentCtx) => {
+          try {
+            if (g.agentPresets !== void 0) await g.agentPresets.mount(agentCtx, presetId);
+          } catch (e) {
+            logErr(`taskboard: chat preset mount failed ${messageOf(e)}`);
+          }
+          installModelSelection(agentCtx, { current: selection });
+          composePlanner(agentCtx, { cwd, log, logErr });
+        }
+      });
+      linker.attachWorkerSession(sessionId, cwd);
+      try {
+        const titleService = g.sessionTitle;
+        const session = handle.agent?.session;
+        if (titleService?.rename !== void 0 && session !== void 0 && session !== null) {
+          titleService.rename(session, `AIDO \u89C4\u5212\u52A9\u624B \xB7 ${project.name}`);
+        }
+      } catch {
+      }
+      log(`taskboard: planner chat session created ${sessionId} for project ${project.name} cwd=${cwd} preset=${presetId}`);
+      pending.handle = handle;
+      projectIdBySession.set(sessionId, projectId);
+      push(projectId, { kind: "notice", text: `AIDO \u89C4\u5212\u52A9\u624B\u5DF2\u5C31\u7EEA \xB7 \u53EA\u7814\u7A76\u4E0D\u6267\u884C \xB7 \u5DE5\u4F5C\u76EE\u5F55 ${cwd}` });
+      feed.busy = false;
+    })();
+    pending.creating = creating;
+    sessions.set(projectId, pending);
+    creating.catch(() => {
+      if (sessions.get(projectId) === pending) sessions.delete(projectId);
+    });
+    await creating;
+    if (sessions.get(projectId) === pending) pending.creating = null;
+    return sessions.get(projectId);
+  }
+  return {
+    /** 会话忙闲与就绪状态（client 打开面板时问询） */
+    status(args) {
+      const projectId = typeof args.projectId === "string" ? args.projectId : "";
+      const chat = sessions.get(projectId);
+      const f = feeds.get(projectId);
+      return {
+        ready: chat !== void 0,
+        busy: f?.busy === true,
+        sessionId: chat?.sessionId ?? null
+      };
+    },
+    /** 发送一条人类消息（懒创建会话；返回前消息已进入会话 inbox） */
+    async send(args) {
+      const projectId = typeof args.projectId === "string" ? args.projectId : "";
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (projectId === "") throw Object.assign(new Error("projectId required"), { code: "TASK_INVALID_INPUT" });
+      if (text === "") throw Object.assign(new Error("text required"), { code: "TASK_INVALID_INPUT" });
+      findProject(store, projectId);
+      const chat = await ensureSession(projectId);
+      chat.handle.agent.followup({
+        id: uuid(),
+        role: "user",
+        content: [{ type: "text", text }],
+        source: { kind: "user" }
+      });
+      return { ok: true, sessionId: chat.sessionId };
+    },
+    /** 增量拉取 feed（client 每 ~1.2s 轮询一次） */
+    poll(args) {
+      const projectId = typeof args.projectId === "string" ? args.projectId : "";
+      const since = typeof args.since === "number" && Number.isFinite(args.since) ? args.since : 0;
+      const f = feeds.get(projectId);
+      return {
+        items: f !== void 0 ? f.items.filter((i) => i.seq > since) : [],
+        busy: f?.busy === true
+      };
+    },
+    /** 打断当前回合（人类点「停止」） */
+    cancel(args) {
+      const projectId = typeof args.projectId === "string" ? args.projectId : "";
+      const chat = sessions.get(projectId);
+      if (chat === void 0) return { ok: false };
+      try {
+        chat.handle.agent.cancel?.({ kind: "user" });
+        return { ok: true };
+      } catch (e) {
+        logErr(`taskboard: chat cancel failed ${messageOf(e)}`);
+        return { ok: false };
+      }
+    },
+    /** 周期落盘扫描：自上次写入以来 feed 有变化才写（叠住 delta 突发） */
+    saveTick() {
+      if (!dirty) return;
+      persistNow();
+    },
+    /** 插件停止时回收全部对话会话（含仍在创建中的：等落定后 dispose 同一条目）；回收前冲洗落盘 */
+    disposeAll() {
+      if (dirty) persistNow();
+      for (const chat of sessions.values()) {
+        if (chat.creating !== null) {
+          chat.creating.then(() => {
+            try {
+              chat.handle.dispose();
+            } catch {
+            }
+          }).catch(() => {
+          });
+          continue;
+        }
+        try {
+          chat.handle.dispose();
+        } catch (e) {
+          logErr(`taskboard: chat dispose failed ${String(e)}`);
+        }
+      }
+      sessions.clear();
+      projectIdBySession.clear();
+      recentCalls.clear();
+    }
+  };
+}
+
 // src/index.ts
 var name = "@vlln/dsh-plugin-taskboard";
 var inject = [
@@ -1340,7 +2095,32 @@ function apply(ctx) {
   const agentOps = createAgentOps({ store: storage.store, persist: storage.persist, domain });
   const linker = createSessionLinker({ g, log, logErr });
   const sessionView = createSessionView({ g, logErr, store: storage.store });
-  const scheduler = createScheduler({ g, log, logErr, store: storage.store, syncWorkspaces: storage.syncWorkspaces, projectPath: storage.projectPath, presets, linker, sessionView, persist: storage.persist });
+  const scheduler = createScheduler({
+    g,
+    log,
+    logErr,
+    store: storage.store,
+    syncWorkspaces: storage.syncWorkspaces,
+    projectPath: storage.projectPath,
+    presets,
+    linker,
+    sessionView,
+    persist: storage.persist,
+    // DSH-14 返工：依赖序——先派子任务（依赖项），依赖全部解除后才派主任务；指令带关联上下文
+    hasOpenSubtasks: domain.hasOpenSubtasks,
+    relatedOf: domain.relatedOf,
+    // DSH-21 修复：返工续聊目标会话 live 宽限超窗回落全新会话时，在任务上留系统评论
+    addComment: domain.addComment
+  });
+  const chat = createChatAdvisor({
+    g,
+    log,
+    logErr,
+    store: storage.store,
+    projectPath: storage.projectPath,
+    presets,
+    linker
+  });
   const rpcHandler = createRpcHandler({
     loaded: storage.loaded,
     store: storage.store,
@@ -1349,7 +2129,8 @@ function apply(ctx) {
     domain,
     scheduler,
     presets,
-    sessionView
+    sessionView,
+    chat
   });
   g.effect(
     () => g.webServer.register({ kind: "prefix", path: "/taskboard-rpc", handler: rpcHandler }),
@@ -1368,6 +2149,17 @@ function apply(ctx) {
   g.effect(() => () => {
     scheduler.disposeAll();
   }, "taskboard: dispose automation workers");
+  g.effect(() => () => {
+    chat.disposeAll();
+  }, "taskboard: dispose chat sessions");
+  g.effect(function() {
+    const stop = g.interval(() => {
+      chat.saveTick();
+    }, CHAT_SAVE_INTERVAL_MS);
+    return () => {
+      stop();
+    };
+  }, "taskboard: chat feed persistence");
   g.effect(function() {
     storage.loaded.then(function() {
       const released = releaseStaleAutoClaims(storage.store, domain.touch, domain.addComment, log);

@@ -250,10 +250,15 @@ function injectTaskboardStyles() {
     // 悬浮在输入框内部右上角的 ⛶：小方块、半透明底、悬停点亮；不挡 resize 手柄（右下角）
     ".tb-mde-fs{position:absolute;top:7px;right:7px;z-index:1;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:7px;color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:.8;transition:opacity .12s,background .12s,color .12s;box-shadow:0 1px 4px rgba(0,0,0,.1);}",
     ".tb-mde-fs:hover{opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}",
+    // DSH-19：× 清空按钮（clearable 时显示在 ⛶ 左侧；内容非空才出现，点击清空并同步清草稿）
+    ".tb-mde-clr{position:absolute;top:7px;right:36px;z-index:1;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:7px;color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:.8;transition:opacity .12s,background .12s,color .12s;box-shadow:0 1px 4px rgba(0,0,0,.1);}",
+    ".tb-mde-clr:hover{opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-state-error-primary);}",
     ".tb-mde-ta{width:100%;box-sizing:border-box;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);border-radius:10px;font:inherit;font-size:13px;line-height:1.55;padding:10px 12px;resize:vertical;min-height:64px;transition:border-color .12s,background .12s;}",
     ".tb-mde-ta:focus{outline:none;border-color:var(--dsw-alias-label-tertiary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);}",
     // 行内输入框给右上角悬浮 ⛶ 让位（全屏双栏里的 textarea 不在 .tb-mde 内，不受影响）
     ".tb-mde .tb-mde-ta{padding-right:38px;}",
+    // DSH-19：clearable 时再给 × 让位（排在前一条之后同权重覆盖；全屏无 × 不命中）
+    ".tb-mde .tb-mde-ta-clr{padding-right:70px;}",
     // 提交失败就地错误（行内）
     ".tb-mde-err{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:1.5;border-radius:8px;padding:6px 10px;white-space:pre-wrap;word-break:break-all;}",
     ".tb-mde-pv{border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;padding:10px 12px;min-height:64px;max-height:240px;overflow:auto;background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);}",
@@ -283,6 +288,8 @@ function injectTaskboardStyles() {
     ".tb-linkrow.sub{padding-left:16px;}",
     // 新建子任务弹窗里固定的主任务展示行（只读）
     ".tb-fixedparent{display:flex;align-items:center;height:38px;padding:0 12px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;color:var(--dsw-alias-label-primary);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+    // DSH-14 返工（依赖序）：详情抽屉的未完成依赖告警横幅（子任务是依赖项，先执行子任务）
+    ".tb-depwarn{display:flex;gap:6px;align-items:flex-start;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:6px 0;}",
     // ─── DSH-15：会话回放查看器（tb-sv）───
     ".tb-sv{width:min(860px,94%);height:min(76vh,860px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-overlay));border:1px solid var(--dsw-alias-border-l1);border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;box-shadow:0 16px 48px rgba(0,0,0,.3);}",
     ".tb-sv-h{display:flex;align-items:center;gap:10px;}",
@@ -300,7 +307,59 @@ function injectTaskboardStyles() {
     // ─── DSH-10：轻量 toast（body 级单例容器，层级在所有插件浮层之上）───
     ".tb-toast-host{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:10080;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;}",
     ".tb-toast{max-width:min(420px,86vw);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);padding:9px 16px;font-size:13px;line-height:1.45;opacity:1;transition:opacity .2s ease,transform .2s ease;}",
-    ".tb-toast.tb-toast-out{opacity:0;transform:translateY(-6px);}"
+    ".tb-toast.tb-toast-out{opacity:0;transform:translateY(-6px);}",
+    // ─── AIDO 对话（看板右栏，视觉规格对齐 DSH 原生对话，token 实测自运行页面）───
+    ".tbcc{flex:0 0 400px;min-width:0;border-left:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);}",
+    ".tbcc-head{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);}",
+    ".tbcc-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-caption);}",
+    ".tbcc-dot.busy{background:var(--dsw-alias-state-warn-primary);animation:tbcc-pulse 1s ease-in-out infinite alternate;}",
+    "@keyframes tbcc-pulse{from{opacity:.35}to{opacity:1}}",
+    ".tbcc-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;}",
+    ".tbcc-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px;}",
+    ".tbcc-scroll::-webkit-scrollbar{width:6px;}",
+    ".tbcc-scroll::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent);}",
+    // 人类消息：右对齐气泡（dsh .gdEzaW_bubble 同款）
+    ".tbcc-userRow{display:flex;flex-direction:column;align-items:flex-end;}",
+    ".tbcc-bubble{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-layer-2));max-width:88%;color:var(--dsw-alias-label-primary);border-radius:22px;padding:10px 16px;font-size:15px;line-height:24px;white-space:pre-wrap;word-break:break-word;}",
+    // 助手消息：无气泡平文（dsh 对话同款）
+    ".tbcc-assistant{font-size:15px;line-height:24px;color:var(--dsw-alias-label-primary);word-break:break-word;min-width:0;}",
+    ".tbcc-assistant .tb-md{font-size:15px;line-height:24px;}",
+    ".tbcc-assistant .tb-md h1,.tbcc-assistant .tb-md h2,.tbcc-assistant .tb-md h3,.tbcc-assistant .tb-md h4{font-size:15px;margin:10px 0 4px;}",
+    ".tbcc-cursor{color:var(--dsw-alias-state-business-primary,#679efe);animation:tbcc-pulse .7s infinite alternate;}",
+    // 工具行：24px 高 + 三级色图标 + 二级色工具名（dsh .CY-8Ka_root 同款结构）
+    ".tbcc-toolRow{display:flex;align-items:center;height:24px;min-width:0;}",
+    ".tbcc-toolGlyph{display:inline-flex;width:16px;height:16px;margin-right:6px;color:var(--dsw-alias-label-tertiary);flex:none;justify-content:center;align-items:center;}",
+    ".tbcc-toolTitle{color:var(--dsw-alias-label-secondary);font-size:14px;line-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+    // 工具行尾状态徽标（DSH-20）：运行 ⋯ / 完成 ✓ / 出错 ✕（错行整体转错误色）
+    ".tbcc-toolMark{flex:none;margin-left:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:24px;}",
+    ".tbcc-toolMark.err,.tbcc-toolRow.err .tbcc-toolTitle{color:var(--dsw-alias-state-error-primary);}",
+    // 系统行 / 工作中状态（dsh「Deep diving…」同款业务蓝）
+    ".tbcc-notice{color:var(--dsw-alias-label-caption);font-size:12px;line-height:18px;text-align:center;padding:2px 0;}",
+    ".tbcc-working{color:var(--dsw-alias-state-business-primary,#679efe);font-size:13px;line-height:20px;padding:2px 0;}",
+    ".tbcc-err{margin:0 16px 6px;padding:5px 10px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;white-space:pre-wrap;}",
+    // 空态 hero（dsh 空会话 hero 同款布局：标题 + 说明 + 建议）
+    ".tbcc-hero{margin:auto 0;display:flex;flex-direction:column;gap:8px;padding:8px 4px;}",
+    ".tbcc-heroTitle{font-size:16px;font-weight:600;color:var(--dsw-alias-label-primary);}",
+    ".tbcc-heroSub{font-size:13px;line-height:20px;color:var(--dsw-alias-label-tertiary);}",
+    ".tbcc-chips{display:flex;flex-direction:column;gap:2px;margin-top:6px;}",
+    ".tbcc-chip{text-align:left;border:none;background:transparent;color:var(--dsw-alias-label-secondary);border-radius:8px;padding:7px 10px;font:inherit;font-size:13px;cursor:pointer;transition:background .12s;}",
+    ".tbcc-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}",
+    // composer：22px 圆角卡片（dsh .uV2eYG_card 同款：input-major 底 + thin 边 + lv2 阴影）
+    ".tbcc-composerWrap{padding:10px 14px 2px;}",
+    ".tbcc-card{display:flex;flex-direction:column;padding-top:10px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-2));border:1px solid var(--dsw-alias-border-l2-darkmode-thin,var(--dsw-alias-border-l1));border-radius:22px;box-shadow:var(--dsw-shadow-lv2,0 4px 12px #00000005);}",
+    ".tbcc-input{resize:none;border:none;outline:none;background:transparent;color:var(--dsw-alias-label-primary);caret-color:var(--dsw-alias-state-business-primary,#679efe);font:inherit;font-size:15px;line-height:24px;padding:4px 16px 0;min-height:28px;max-height:120px;}",
+    ".tbcc-input::placeholder{color:var(--dsw-alias-label-caption);}",
+    ".tbcc-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 8px 6px;}",
+    ".tbcc-composeBtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:none;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .12s;}",
+    ".tbcc-composeBtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}",
+    ".tbcc-composeBtn:disabled{opacity:.4;cursor:default;}",
+    ".tbcc-trailing{margin-left:auto;display:flex;flex:none;}",
+    // 主键：34px 圆形（dsh .uV2eYG_primary 同款：info-fill 蓝、↑ 箭头 / 忙时白色方块）
+    ".tbcc-primary{width:34px;height:34px;border:none;border-radius:999px;background:var(--dsw-alias-button-info-fill,#679efe);color:#fff;cursor:pointer;display:grid;place-items:center;transition:background-color .1s;}",
+    ".tbcc-primary:hover:not(:disabled){background:var(--dsw-alias-button-info-hover,#4176e6);}",
+    ".tbcc-primary:disabled{opacity:.4;cursor:default;}",
+    // 统计行（dsh composer 下 stats 同款 caption）
+    ".tbcc-stats{text-align:center;color:var(--dsw-alias-label-caption);font-size:11px;line-height:16px;padding:6px 0 4px;}"
   ].join(""));
 }
 
@@ -332,7 +391,7 @@ function EntryBtn() {
 }
 
 // src/client/components/App.tsx
-var import_react13 = require("react");
+var import_react14 = require("react");
 
 // src/client/rpc.ts
 var RpcError = class extends Error {
@@ -354,6 +413,75 @@ async function call(method, args) {
     throw new RpcError(envelope.code ?? "TASKBOARD_ERROR", envelope.message ?? "err");
   }
   return envelope !== null && envelope.ok === true ? envelope.data : envelope;
+}
+
+// src/client/draft.ts
+var ROOT_KEY = "dsh-taskboard-drafts-v1";
+var TTL_MS = 14 * 24 * 60 * 60 * 1e3;
+var MAX_ENTRIES = 100;
+function storageAvailable() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage !== null;
+  } catch {
+    return false;
+  }
+}
+function readAll() {
+  if (!storageAvailable()) return {};
+  try {
+    const raw = localStorage.getItem(ROOT_KEY);
+    if (raw === null) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object") return {};
+    const map = {};
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (key === "") continue;
+      if (entry === null || typeof entry !== "object") continue;
+      const record = entry;
+      if (typeof record.text !== "string" || record.text === "") continue;
+      if (typeof record.at !== "number" || !Number.isFinite(record.at)) continue;
+      if (now - record.at > TTL_MS) continue;
+      map[key] = { text: record.text, at: record.at };
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+function writeAll(map) {
+  if (!storageAvailable()) return;
+  const trimmed = {};
+  const entries = Object.entries(map).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_ENTRIES);
+  for (const [key, entry] of entries) trimmed[key] = entry;
+  try {
+    localStorage.setItem(ROOT_KEY, JSON.stringify(trimmed));
+  } catch {
+  }
+}
+function loadDraft(key) {
+  if (key === "") return "";
+  return readAll()[key]?.text ?? "";
+}
+function saveDraft(key, text) {
+  if (key === "") return;
+  const map = readAll();
+  if (text === "") delete map[key];
+  else map[key] = { text, at: Date.now() };
+  writeAll(map);
+}
+function clearDraft(key) {
+  if (key === "") return;
+  const map = readAll();
+  if (map[key] === void 0) return;
+  delete map[key];
+  writeAll(map);
+}
+function commentDraftKey(taskId) {
+  return `cmt:${taskId}`;
+}
+function newTaskDraftPrefix(projectId, parentTaskId) {
+  return parentTaskId ? `new:${projectId}|sub:${parentTaskId}/` : `new:${projectId}/`;
 }
 
 // src/client/util.ts
@@ -817,8 +945,11 @@ function ExpandIcon2() {
 function ShrinkIcon() {
   return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("svg", { width: 11, height: 11, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("path", { d: "M1 4.2h3.2V1M11 4.2H7.8V1M7.8 11V7.8H11M4.2 11V7.8H1", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
 }
+function ClearIcon() {
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("svg", { width: 11, height: 11, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("path", { d: "M2.5 2.5l7 7M9.5 2.5l-7 7", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" }) });
+}
 function MdEditor(props) {
-  const { value, onChange, onSubmit, rows = 4, maxLength, placeholder = "\u652F\u6301 Markdown", title, submitLabel, autoFocus = false } = props;
+  const { value, onChange, onSubmit, rows = 4, maxLength, placeholder = "\u652F\u6301 Markdown", title, submitLabel, autoFocus = false, clearable = false } = props;
   const [full, setFull] = (0, import_react5.useState)(false);
   const [error, setError] = (0, import_react5.useState)("");
   const hasSubmit = typeof onSubmit === "function";
@@ -864,7 +995,7 @@ function MdEditor(props) {
     return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
       "textarea",
       {
-        className: "tb-mde-ta",
+        className: clearable ? "tb-mde-ta tb-mde-ta-clr" : "tb-mde-ta",
         value,
         placeholder,
         maxLength,
@@ -878,6 +1009,7 @@ function MdEditor(props) {
   }
   const inline = /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "tb-mde", children: [
     renderTextarea(autoFocus),
+    clearable && value !== "" && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("button", { type: "button", className: "tb-mde-clr", title: "\u6E05\u7A7A\u5185\u5BB9", "aria-label": "\u6E05\u7A7A\u5185\u5BB9", onClick: () => onChange(""), children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(ClearIcon, {}) }),
     /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("button", { type: "button", className: "tb-mde-fs", title: "\u5168\u5C4F\u8F93\u5165", "aria-label": "\u5168\u5C4F\u8F93\u5165", onClick: () => setFull(true), children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(ExpandIcon2, {}) }),
     error !== "" && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "tb-mde-err", children: error })
   ] });
@@ -917,9 +1049,9 @@ function MdEditor(props) {
 var import_jsx_runtime6 = require("react/jsx-runtime");
 var NEW_CATEGORY = "__new";
 function TModal(props) {
-  const { categories, presets, tasks, fixedParent, followName, onCancel, onCreate } = props;
-  const [title, setTitle] = (0, import_react6.useState)("");
-  const [desc, setDesc] = (0, import_react6.useState)("");
+  const { categories, presets, tasks, fixedParent, followName, draftKey, prefill, onCancel, onCreate } = props;
+  const [title, setTitle] = (0, import_react6.useState)(() => prefill?.title ?? loadDraft(`${draftKey}title`));
+  const [desc, setDesc] = (0, import_react6.useState)(() => prefill?.desc ?? loadDraft(`${draftKey}desc`));
   const [pri, setPri] = (0, import_react6.useState)("medium");
   const [st, setSt] = (0, import_react6.useState)("backlog");
   const [catId, setCatId] = (0, import_react6.useState)("");
@@ -948,7 +1080,10 @@ function TModal(props) {
       catNew: catNew.trim(),
       preId,
       parentId: fixedParent !== null ? fixedParent.id : parentId
-    })).catch((e) => {
+    })).then(() => {
+      clearDraft(`${draftKey}title`);
+      clearDraft(`${draftKey}desc`);
+    }).catch((e) => {
       setBusy(false);
       setError(errorMessage(e));
     });
@@ -1009,6 +1144,7 @@ function TModal(props) {
               onChange: (e) => {
                 clearError();
                 setTitle(e.target.value);
+                saveDraft(`${draftKey}title`, e.target.value);
               },
               onKeyDown: keySubmit
             }
@@ -1023,7 +1159,9 @@ function TModal(props) {
               onChange: (v) => {
                 clearError();
                 setDesc(v);
+                saveDraft(`${draftKey}desc`, v);
               },
+              clearable: true,
               rows: 5,
               maxLength: 2e4,
               placeholder: "\u76EE\u6807\u3001\u80CC\u666F\u3001\u9A8C\u6536\u6807\u51C6\u2026\uFF08\u53EF\u7559\u7A7A\uFF0C\u652F\u6301 Markdown\uFF09",
@@ -1303,7 +1441,11 @@ function taskCardChips(task, categoryName, presetName, links) {
   if (categoryName !== void 0) chips.push({ className: "cat", text: `#${categoryName}` });
   if (presetName !== void 0) chips.push({ className: "cat", text: `\u26A1${presetName}` });
   if (links?.parentIdentifier !== void 0) chips.push({ className: "cat", text: `\u2197${links.parentIdentifier}` });
-  if (links?.subtaskCount !== void 0 && links.subtaskCount > 0) chips.push({ className: "cat", text: `\u21B3 \u5B50\u4EFB\u52A1\xD7${links.subtaskCount}` });
+  const total = Math.max(task.subtaskTotal ?? 0, links?.subtaskCount ?? 0);
+  const done = task.subtaskDone ?? 0;
+  const open2 = task.subtaskOpen ?? 0;
+  if (total > 0) chips.push({ className: "cat", text: `\u21B3 \u5B50\u4EFB\u52A1 ${done}/${total}` });
+  if (open2 > 0) chips.push({ className: "bl", text: `\u26D4 \u4F9D\u8D56\u672A\u5B8C\u6210\xD7${open2}` });
   if (task.claimedBy !== null) chips.push({ text: "\u5DF2\u8BA4\u9886" });
   if (task.status === "in_review") chips.push({ className: "ir", text: "\u7B49\u5F85\u4EBA\u5DE5\u9A8C\u6536" });
   return chips;
@@ -1562,8 +1704,251 @@ function CategorySidebar(props) {
   ] });
 }
 
+// src/client/components/ChatPanel.tsx
+var import_react11 = require("react");
+var import_jsx_runtime13 = require("react/jsx-runtime");
+var QUICK_PROMPTS = [
+  "\u6D4F\u89C8\u8FD9\u4E2A\u9879\u76EE\u7684\u76EE\u5F55\u7ED3\u6784\u4E0E README\uFF0C\u68B3\u7406\u73B0\u72B6",
+  "\u57FA\u4E8E\u9879\u76EE\u73B0\u72B6\uFF0C\u7ED9\u6211\u4E09\u4E2A\u503C\u5F97\u505A\u7684\u4EFB\u52A1\u5EFA\u8BAE",
+  "\u5E2E\u6211\u628A\u4E00\u4E2A\u60F3\u6CD5\u62C6\u6210\u53EF\u6D3E\u5DE5\u7684\u4EFB\u52A1\u6E05\u5355\uFF08\u542B\u4E3B/\u5B50\u4EFB\u52A1\uFF09"
+];
+function ArrowUpIcon() {
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("path", { d: "M8 13V3.5M8 3.5L4.2 7.3M8 3.5l3.8 3.8", stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round" }) });
+}
+function StopIcon() {
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("svg", { width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("rect", { x: 1.5, y: 1.5, width: 9, height: 9, rx: 2, fill: "currentColor" }) });
+}
+function ToolGlyph() {
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("svg", { width: 13, height: 13, viewBox: "0 0 14 14", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("rect", { x: 2.2, y: 1.8, width: 9.6, height: 10.4, rx: 2, stroke: "currentColor", strokeWidth: "1.3" }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("path", { d: "M4.8 5h4.4M4.8 7.2h4.4M4.8 9.4h2.6", stroke: "currentColor", strokeWidth: "1.3", strokeLinecap: "round" })
+  ] });
+}
+function PlusGlyph() {
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("svg", { width: 14, height: 14, viewBox: "0 0 14 14", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("path", { d: "M7 2.5v9M2.5 7h9", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round" }) });
+}
+function lastStreaming(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.role === "assistant" && line.streaming === true) return line;
+    if (line.role !== "tool") return void 0;
+  }
+  return void 0;
+}
+function mergeItem(lines, item) {
+  switch (item.kind) {
+    case "user":
+      lines.push({ role: "user", text: item.text });
+      break;
+    case "delta": {
+      const target = lastStreaming(lines);
+      if (target !== void 0) target.text += item.text;
+      else lines.push({ role: "assistant", text: item.text, streaming: true });
+      break;
+    }
+    case "assistant": {
+      const target = lastStreaming(lines);
+      if (target !== void 0) {
+        target.text = item.text;
+        target.streaming = false;
+      } else if (item.text.trim() !== "") lines.push({ role: "assistant", text: item.text });
+      break;
+    }
+    case "tool":
+      lines.push({ role: "tool", text: item.title !== void 0 && item.title !== "" ? item.title : item.name, callId: item.callId, status: "run" });
+      break;
+    case "toolend": {
+      if (item.callId === void 0 || item.callId === "") break;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i];
+        if (line.role === "tool" && line.callId === item.callId && line.status === "run") {
+          line.status = item.error === true ? "err" : "ok";
+          break;
+        }
+      }
+      break;
+    }
+    case "notice":
+      lines.push({ role: "notice", text: item.text });
+      break;
+    case "turn":
+      if (item.phase === "end") {
+        const target = lastStreaming(lines);
+        if (target !== void 0) target.streaming = false;
+        for (const line of lines) {
+          if (line.role === "tool" && line.status === "run") line.status = "ok";
+        }
+      }
+      break;
+  }
+}
+function ChatPanel(props) {
+  const { ctx, projectId, projectName, onComposeTask } = props;
+  const [lines, setLines] = (0, import_react11.useState)([]);
+  const [busy, setBusy] = (0, import_react11.useState)(false);
+  const [input, setInput] = (0, import_react11.useState)("");
+  const [error, setError] = (0, import_react11.useState)("");
+  const sinceRef = (0, import_react11.useRef)(0);
+  const listRef = (0, import_react11.useRef)(null);
+  (0, import_react11.useEffect)(function() {
+    sinceRef.current = 0;
+    setLines([]);
+    setBusy(false);
+    setError("");
+    let alive = true;
+    let pending = false;
+    async function poll() {
+      if (pending) return;
+      pending = true;
+      try {
+        const r = await call("chat.poll", { projectId, since: sinceRef.current });
+        if (!alive) return;
+        const items = Array.isArray(r.items) ? r.items : [];
+        if (items.length > 0) {
+          sinceRef.current = items[items.length - 1].seq;
+          setLines(function(prev) {
+            const next = [...prev];
+            for (const item of items) mergeItem(next, item);
+            return next;
+          });
+        }
+        if (typeof r.busy === "boolean") setBusy(r.busy);
+      } catch {
+      }
+      pending = false;
+    }
+    poll();
+    const stop2 = ctx.interval(poll, 1200);
+    return function() {
+      alive = false;
+      stop2();
+    };
+  }, [projectId, ctx]);
+  (0, import_react11.useEffect)(function() {
+    const el = listRef.current;
+    if (el !== null) el.scrollTop = el.scrollHeight;
+  }, [lines, busy]);
+  async function send() {
+    const text = input.trim();
+    if (text === "" || busy) return;
+    setInput("");
+    setError("");
+    try {
+      await call("chat.send", { projectId, text });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+  function onInputKey(event) {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    send();
+  }
+  function stop() {
+    call("chat.cancel", { projectId }).catch(function() {
+    });
+  }
+  function lastAssistant() {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line.role === "assistant" && line.text.trim() !== "") return line.text;
+    }
+    return "";
+  }
+  function composeTask() {
+    const text = lastAssistant();
+    if (text === "") return;
+    const firstLine = text.trim().split("\n").map((s) => s.trim().replace(/^#+\s*/, "")).find((s) => s !== "") ?? "";
+    const title = firstLine !== "" ? firstLine.slice(0, 120) : "\u6765\u81EA\u89C4\u5212\u52A9\u624B\u7684\u4EFB\u52A1";
+    onComposeTask(title, text);
+  }
+  const hasAssistant = lastAssistant() !== "";
+  const empty = lines.length === 0;
+  const rows = lines.map(function(line, i) {
+    if (line.role === "user") {
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-userRow", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-bubble", children: line.text }) }, i);
+    }
+    if (line.role === "assistant") {
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-assistant", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(MdView, { text: line.text, emptyText: "" }),
+        line.streaming === true && line.text.trim() === "" && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-cursor", children: "\u258D" })
+      ] }, i);
+    }
+    if (line.role === "tool") {
+      const mark = line.status === "err" ? "\u2715" : line.status === "ok" ? "\u2713" : "\u22EF";
+      return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: line.status === "err" ? "tbcc-toolRow err" : "tbcc-toolRow", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-toolGlyph", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(ToolGlyph, {}) }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-toolTitle", children: line.text }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: line.status === "err" ? "tbcc-toolMark err" : "tbcc-toolMark", children: mark })
+      ] }, i);
+    }
+    return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-notice", children: line.text }, i);
+  });
+  return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: busy ? "tbcc-dot busy" : "tbcc-dot", title: busy ? "\u56DE\u5408\u8FDB\u884C\u4E2D" : "\u7A7A\u95F2" }),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("span", { className: "tbcc-title", title: `\u89C4\u5212\u52A9\u624B \xB7 ${projectName}`, children: [
+        "\u89C4\u5212\u52A9\u624B \xB7 ",
+        projectName
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-scroll", ref: listRef, children: [
+      empty ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-hero", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-heroTitle", children: [
+          "\u548C\u89C4\u5212\u52A9\u624B\u4E00\u8D77\u68B3\u7406 ",
+          projectName
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-heroSub", children: "\u5B83\u53EA\u7814\u7A76\u548C\u89C4\u5212\uFF1A\u8BFB\u9879\u76EE\u6587\u4EF6\u3001\u67E5\u8D44\u6599\u3001\u628A\u60F3\u6CD5\u8D77\u8349\u6210\u770B\u677F\u4EFB\u52A1\u8349\u7A3F\uFF08backlog\uFF0C\u7531\u4F60\u5BA1\u6279\uFF09\u3002\u52A8\u624B\u6267\u884C\u7531\u6D3E\u5DE5 Worker \u5B8C\u6210\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-chips", children: QUICK_PROMPTS.map(function(prompt) {
+          return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("button", { type: "button", className: "tbcc-chip", onClick: () => setInput(prompt), children: prompt }, prompt);
+        }) })
+      ] }) : rows,
+      busy && lastStreaming(lines) === void 0 && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-working", children: "\u89C4\u5212\u52A9\u624B\u601D\u8003\u4E2D\u2026" })
+    ] }),
+    error !== "" && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tbcc-err", children: error }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-composerWrap", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-card", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+          "textarea",
+          {
+            className: "tbcc-input",
+            value: input,
+            placeholder: `\u548C\u89C4\u5212\u52A9\u624B\u8BA8\u8BBA\u2026\uFF08Enter \u53D1\u9001\uFF09`,
+            onChange: (e) => setInput(e.target.value),
+            onKeyDown: onInputKey
+          }
+        ),
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+            "button",
+            {
+              type: "button",
+              className: "tbcc-composeBtn",
+              disabled: !hasAssistant,
+              onClick: composeTask,
+              title: "\u628A\u6700\u540E\u4E00\u6761\u52A9\u624B\u56DE\u590D\u9884\u586B\u8FDB\u65B0\u5EFA\u4EFB\u52A1\u5F39\u7A97",
+              children: [
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(PlusGlyph, {}),
+                /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: "\u53D8\u6210\u4EFB\u52A1" })
+              ]
+            }
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-trailing", children: busy ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("button", { type: "button", className: "tbcc-primary", title: "\u505C\u6B62\u5F53\u524D\u56DE\u5408", onClick: stop, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(StopIcon, {}) }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("button", { type: "button", className: "tbcc-primary", title: "\u53D1\u9001", disabled: input.trim() === "", onClick: send, children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(ArrowUpIcon, {}) }) })
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "tbcc-stats", children: [
+        lines.filter((l) => l.role === "user").length,
+        " \u95EE \xB7 ",
+        lines.filter((l) => l.role === "assistant").length,
+        " \u7B54"
+      ] })
+    ] })
+  ] });
+}
+
 // src/client/components/TaskDetail.tsx
-var import_react12 = require("react");
+var import_react13 = require("react");
 
 // src/client/toast.ts
 var host = null;
@@ -1599,22 +1984,32 @@ function showToast(message) {
 }
 
 // src/client/components/CmtBox.tsx
-var import_react11 = require("react");
-var import_jsx_runtime13 = require("react/jsx-runtime");
+var import_react12 = require("react");
+var import_jsx_runtime14 = require("react/jsx-runtime");
 function CmtBox(props) {
-  const [value, setValue] = (0, import_react11.useState)("");
+  const { taskKey } = props;
+  const [value, setValue] = (0, import_react12.useState)(() => loadDraft(commentDraftKey(taskKey)));
+  (0, import_react12.useEffect)(function() {
+    setValue(loadDraft(commentDraftKey(taskKey)));
+  }, [taskKey]);
+  function change(next) {
+    setValue(next);
+    saveDraft(commentDraftKey(taskKey), next);
+  }
   function send() {
     const body = value.trim();
     if (body === "") return Promise.reject(new Error("\u8BC4\u8BBA\u5185\u5BB9\u4E3A\u7A7A"));
-    return Promise.resolve(props.onSend(body)).then(() => {
+    return Promise.resolve(props.onSend(body)).then(function() {
       setValue("");
+      clearDraft(commentDraftKey(taskKey));
     });
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "tb-cmtwrap", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-cmtwrap", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
     MdEditor,
     {
       value,
-      onChange: setValue,
+      onChange: change,
+      clearable: true,
       rows: 3,
       maxLength: 2e4,
       onSubmit: send,
@@ -1626,7 +2021,7 @@ function CmtBox(props) {
 }
 
 // src/client/components/TaskDetail.tsx
-var import_jsx_runtime14 = require("react/jsx-runtime");
+var import_jsx_runtime15 = require("react/jsx-runtime");
 function authorityActionsOf(status) {
   switch (status) {
     case "backlog":
@@ -1649,13 +2044,16 @@ function authorityActionsOf(status) {
   }
 }
 function WidenIcon() {
-  return /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("svg", { width: 13, height: 13, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("path", { d: "M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
+  return /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("svg", { width: 13, height: 13, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("path", { d: "M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
+}
+function depsRank(sub) {
+  return sub.status === "done" || sub.status === "canceled" ? 1 : 0;
 }
 function TaskDetail(props) {
   const { detail, categories, presets, tasks, defaultPresetName, sessions, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props;
   const task = detail.task;
-  const [wide, setWide] = (0, import_react12.useState)(false);
-  const [confirmDelete, setConfirmDelete] = (0, import_react12.useState)(false);
+  const [wide, setWide] = (0, import_react13.useState)(false);
+  const [confirmDelete, setConfirmDelete] = (0, import_react13.useState)(false);
   function transition(action) {
     call("taskboard.task.transition", { taskId: task.id, version: task.version, action }).then(onChanged).catch(onActionError);
   }
@@ -1752,28 +2150,33 @@ function TaskDetail(props) {
   ];
   const parent = detail.parent ?? null;
   const subtaskList = Array.isArray(detail.subtasks) ? detail.subtasks : [];
-  return /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: wide ? "tb-detail tb-dwide" : "tb-detail", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-dh", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-key", children: [
+  const subtaskTotal = task.subtaskTotal ?? subtaskList.length;
+  const subtaskDone = task.subtaskDone ?? 0;
+  const subtaskOpen = task.subtaskOpen ?? 0;
+  const subtasksByDeps = subtaskList.slice().sort((a, b) => depsRank(a) - depsRank(b));
+  const openIdentifiers = subtaskList.filter((s) => depsRank(s) === 0).map((s) => s.identifier).join("\u3001");
+  return /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: wide ? "tb-detail tb-dwide" : "tb-detail", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dh", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-key", children: [
         task.identifier,
         " \xB7 \u7248\u672C v",
         task.version
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-tb", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("strong", { children: task.title }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-tb", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("strong", { children: task.title }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
           "button",
           {
             className: "tb-x",
             title: wide ? "\u8FD8\u539F\u5BBD\u5EA6" : "\u52A0\u5BBD\u5230\u6574\u5E45\u9762\u677F",
             "aria-label": wide ? "\u8FD8\u539F\u5BBD\u5EA6" : "\u52A0\u5BBD\u5230\u6574\u5E45\u9762\u677F",
             onClick: () => setWide(!wide),
-            children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(WidenIcon, {})
+            children: /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(WidenIcon, {})
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { className: "tb-x", onClick: onClose, "aria-label": "\u5173\u95ED", children: "\u2715" })
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "tb-x", onClick: onClose, "aria-label": "\u5173\u95ED", children: "\u2715" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
         TaskChips,
         {
           chips: [
@@ -1783,21 +2186,21 @@ function TaskDetail(props) {
           ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-dcat", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { children: "\u5206\u7C7B" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Sel, { value: categoryOptions.some((o) => o.value === task.categoryId) ? task.categoryId ?? "" : "", options: categoryOptions, onChange: updateCategory })
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dcat", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { children: "\u5206\u7C7B" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(Sel, { value: categoryOptions.some((o) => o.value === task.categoryId) ? task.categoryId ?? "" : "", options: categoryOptions, onChange: updateCategory })
       ] }),
-      presets.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-dcat", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { children: "\u6A21\u5F0F" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Sel, { value: modeOptions.some((o) => o.value === task.presetId) ? task.presetId ?? "" : "", options: modeOptions, onChange: updatePreset })
+      presets.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dcat", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { children: "\u6A21\u5F0F" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(Sel, { value: modeOptions.some((o) => o.value === task.presetId) ? task.presetId ?? "" : "", options: modeOptions, onChange: updatePreset })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-dcat", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { children: "\u4E3B\u4EFB\u52A1" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(Sel, { value: parentOptions.some((o) => o.value === parentId) ? parentId : "", options: parentOptions, onChange: updateParent })
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dcat", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { children: "\u4E3B\u4EFB\u52A1" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(Sel, { value: parentOptions.some((o) => o.value === parentId) ? parentId : "", options: parentOptions, onChange: updateParent })
       ] }),
-      task.sessionId !== null && task.sessionId !== "" && /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-dcat", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { children: "\u4F1A\u8BDD" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+      task.sessionId !== null && task.sessionId !== "" && /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dcat", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { children: "\u4F1A\u8BDD" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
           "button",
           {
             className: "tb-btn",
@@ -1806,19 +2209,19 @@ function TaskDetail(props) {
             children: "\u67E5\u770B\u4F1A\u8BDD"
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: `tb-cp${detail.sessionRunning === true ? " tb-in_progress" : ""}`, children: detail.sessionRunning === true ? "\u8FD0\u884C\u4E2D" : "\u5DF2\u7ED3\u675F" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "tb-sub", style: { fontFamily: "var(--dsh-font-mono,ui-monospace,monospace)" }, children: truncate(task.sessionId, 26) })
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: `tb-cp${detail.sessionRunning === true ? " tb-in_progress" : ""}`, children: detail.sessionRunning === true ? "\u8FD0\u884C\u4E2D" : "\u5DF2\u7ED3\u675F" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", style: { fontFamily: "var(--dsh-font-mono,ui-monospace,monospace)" }, children: truncate(task.sessionId, 26) })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-ml", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-ml", children: [
         "\u521B\u5EFA ",
         formatDateTime(task.createdAt),
         " \xB7 \u66F4\u65B0 ",
         formatDateTime(task.updatedAt)
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-db tb-scroll", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-sec", children: "\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF08\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-act", children: authorityActionsOf(task.status).map((action) => /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-db tb-scroll", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF08\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-act", children: authorityActionsOf(task.status).map((action) => /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
         "button",
         {
           className: action.primary === true ? "pri" : action.danger === true ? "dng" : "",
@@ -1827,67 +2230,74 @@ function TaskDetail(props) {
         },
         action.action
       )) }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-sec", children: "\u4EFB\u52A1\u7BA1\u7406\uFF08\u7F16\u8F91 / \u5220\u9664\uFF0C\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-act", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { onClick: () => {
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u4EFB\u52A1\u7BA1\u7406\uFF08\u7F16\u8F91 / \u5220\u9664\uFF0C\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-act", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { onClick: () => {
           onEdit();
           setConfirmDelete(false);
         }, children: "\u270E \u7F16\u8F91\u4FE1\u606F" }),
-        confirmDelete ? /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { className: "dng", onClick: deleteTask, children: "\u518D\u6B21\u70B9\u51FB\u786E\u8BA4\u5220\u9664" }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { className: "dng", onClick: () => setConfirmDelete(true), children: "\u5220\u9664\u4EFB\u52A1\uFF08\u8FDE\u540C\u8BC4\u8BBA\uFF09" })
+        confirmDelete ? /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "dng", onClick: deleteTask, children: "\u518D\u6B21\u70B9\u51FB\u786E\u8BA4\u5220\u9664" }) : /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "dng", onClick: () => setConfirmDelete(true), children: "\u5220\u9664\u4EFB\u52A1\uFF08\u8FDE\u540C\u8BC4\u8BBA\uFF09" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-sec", children: "\u5173\u8054\u4EFB\u52A1\uFF08\u5B50\u4EFB\u52A1 \u2194 \u4E3B\u4EFB\u52A1\uFF09" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-linkrow", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "tb-sub", children: "\u2197 \u4E3B\u4EFB\u52A1" }),
-        parent !== null ? /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("button", { className: "tb-link", title: "\u6253\u5F00\u4E3B\u4EFB\u52A1", onClick: () => onOpenTask(parent.id), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u5173\u8054\u4EFB\u52A1\uFF08\u5B50\u4EFB\u52A1 \u2194 \u4E3B\u4EFB\u52A1\uFF09" }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-linkrow", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\u2197 \u4E3B\u4EFB\u52A1" }),
+        parent !== null ? /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("button", { className: "tb-link", title: "\u6253\u5F00\u4E3B\u4EFB\u52A1", onClick: () => onOpenTask(parent.id), children: [
           parent.identifier,
           " \xB7 ",
           parent.title
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: "tb-sub", children: "\u65E0\uFF08\u9876\u5C42\u4EFB\u52A1\uFF09" })
+        ] }) : /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\u65E0\uFF08\u9876\u5C42\u4EFB\u52A1\uFF09" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-linkrow", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("span", { className: "tb-sub", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-linkrow", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("span", { className: "tb-sub", children: [
         "\u21B3 \u5B50\u4EFB\u52A1\uFF08",
-        subtaskList.length,
+        subtaskTotal > 0 ? `${subtaskDone}/${subtaskTotal}` : "0",
         "\uFF09"
       ] }) }),
-      subtaskList.map((sub) => /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-linkrow sub", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("button", { className: "tb-link", title: "\u6253\u5F00\u5B50\u4EFB\u52A1", onClick: () => onOpenTask(sub.id), children: [
+      subtaskOpen > 0 && /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-depwarn", role: "note", children: [
+        "\u26D4 \u5B50\u4EFB\u52A1\u662F\u4F9D\u8D56\u9879\uFF1A\u8FD8\u6709 ",
+        subtaskOpen,
+        " \u4E2A\u672A\u5B8C\u6210\uFF08",
+        openIdentifiers,
+        "\uFF09\u3002\u9700\u5148\u5B8C\u6210\u5168\u90E8\u5B50\u4EFB\u52A1\uFF0C\u672C\u4EFB\u52A1\u624D\u80FD\u88AB\u8BA4\u9886 / \u63D0\u4EA4\u9A8C\u6536\u3002"
+      ] }),
+      subtasksByDeps.map((sub) => /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-linkrow sub", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("button", { className: "tb-link", title: "\u6253\u5F00\u5B50\u4EFB\u52A1", onClick: () => onOpenTask(sub.id), children: [
           sub.identifier,
           " \xB7 ",
           sub.title
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("span", { className: `tb-cp tb-${sub.status}`, children: STATUS_LABELS[sub.status] ?? sub.status })
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: `tb-cp tb-${sub.status}`, children: STATUS_LABELS[sub.status] ?? sub.status })
       ] }, sub.id)),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-act", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("button", { onClick: onAddSubtask, children: "\uFF0B \u65B0\u5EFA\u5B50\u4EFB\u52A1" }) }),
-      task.status === "in_review" && task.reviewResult !== "" && /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)(import_jsx_runtime14.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-sec", children: "\u9A8C\u6536\u6750\u6599\uFF08Agent \u63D0\u4EA4\uFF09" }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(MdView, { text: task.reviewResult, expandable: true, title: `${task.identifier} \xB7 \u9A8C\u6536\u6750\u6599`, className: "tb-desc" })
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-act", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { onClick: onAddSubtask, children: "\uFF0B \u65B0\u5EFA\u5B50\u4EFB\u52A1" }) }),
+      task.status === "in_review" && task.reviewResult !== "" && /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)(import_jsx_runtime15.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u9A8C\u6536\u6750\u6599\uFF08Agent \u63D0\u4EA4\uFF09" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(MdView, { text: task.reviewResult, expandable: true, title: `${task.identifier} \xB7 \u9A8C\u6536\u6750\u6599`, className: "tb-desc" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "tb-sec", children: "\u63CF\u8FF0" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(MdView, { text: task.description, expandable: true, title: `${task.identifier} \xB7 \u63CF\u8FF0`, emptyText: "\uFF08\u65E0\u63CF\u8FF0\uFF09", className: "tb-desc" }),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-sec", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u63CF\u8FF0" }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(MdView, { text: task.description, expandable: true, title: `${task.identifier} \xB7 \u63CF\u8FF0`, emptyText: "\uFF08\u65E0\u63CF\u8FF0\uFF09", className: "tb-desc" }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-sec", children: [
         "\u8BC4\u8BBA (",
         detail.comments.length,
         ")"
       ] }),
-      detail.comments.map((entry, index) => /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "tb-cm", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsxs)("div", { className: "mt", children: [
+      detail.comments.map((entry, index) => /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-cm", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "mt", children: [
           entry.author,
           " \xB7 ",
           entry.at.slice(0, 19).replace("T", " ")
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime14.jsx)("div", { className: "bd", children: /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(MdView, { text: entry.body, expandable: true, title: `\u8BC4\u8BBA \xB7 ${entry.author}`, emptyText: "\uFF08\u7A7A\u8BC4\u8BBA\uFF09" }) })
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "bd", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(MdView, { text: entry.body, expandable: true, title: `\u8BC4\u8BBA \xB7 ${entry.author}`, emptyText: "\uFF08\u7A7A\u8BC4\u8BBA\uFF09" }) })
       ] }, index)),
-      /* @__PURE__ */ (0, import_jsx_runtime14.jsx)(CmtBox, { onSend: comment })
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(CmtBox, { taskKey: task.id, onSend: comment }, task.id)
     ] })
   ] });
 }
 
 // src/client/components/App.tsx
-var import_jsx_runtime15 = require("react/jsx-runtime");
+var import_jsx_runtime16 = require("react/jsx-runtime");
 var POLL_MS = 5e3;
 var UNCATEGORIZED = "none";
 function FullscreenIcon({ active }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("svg", { width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", style: { marginRight: 4 }, children: active ? /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("path", { d: "M4.5 1v3.5H1M7.5 11V7.5H11M11 4.5H7.5V1M1 7.5h3.5V11", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) : /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("path", { d: "M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
+  return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("svg", { width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", style: { marginRight: 4 }, children: active ? /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("path", { d: "M4.5 1v3.5H1M7.5 11V7.5H11M11 4.5H7.5V1M1 7.5h3.5V11", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) : /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("path", { d: "M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
 }
 function countByCategory(tasks, knownCategoryIds) {
   const counts = { none: 0 };
@@ -1918,37 +2328,56 @@ function buildTaskLinks(tasks) {
 function normalizeDetail(detail) {
   return {
     ...detail,
-    task: { ...detail.task, parentTaskId: detail.task.parentTaskId ?? null },
+    task: normalizeTask(detail.task),
     parent: detail.parent ?? null,
     subtasks: Array.isArray(detail.subtasks) ? detail.subtasks : [],
     comments: Array.isArray(detail.comments) ? detail.comments : []
   };
 }
+function normalizeTask(t) {
+  return {
+    ...t,
+    parentTaskId: t.parentTaskId ?? null,
+    subtaskTotal: t.subtaskTotal ?? 0,
+    subtaskDone: t.subtaskDone ?? 0,
+    subtaskOpen: t.subtaskOpen ?? 0
+  };
+}
 function App({ ctx }) {
   const [isOpen] = useOpen();
-  const [snap, setSnap] = (0, import_react13.useState)(null);
-  const [projId, setProjId] = (0, import_react13.useState)("");
-  const [catSel, setCatSel] = (0, import_react13.useState)("");
-  const [error, setError] = (0, import_react13.useState)("");
-  const [modal, setModal] = (0, import_react13.useState)("");
-  const [newParent, setNewParent] = (0, import_react13.useState)(null);
-  const [auto, setAuto] = (0, import_react13.useState)({ en: false, ac: 0 });
-  const [detId, setDetId] = (0, import_react13.useState)(null);
-  const [detD, setDetD] = (0, import_react13.useState)(null);
-  const [tk, setTk] = (0, import_react13.useState)(0);
-  const [editOpen, setEditOpen] = (0, import_react13.useState)(false);
-  const [sessId, setSessId] = (0, import_react13.useState)(null);
-  const [fs, setFs] = (0, import_react13.useState)(false);
-  const [presets, setPresets] = (0, import_react13.useState)([]);
-  const [presetDef, setPresetDef] = (0, import_react13.useState)("standard");
-  const [folds, setFolds] = (0, import_react13.useState)({});
-  const endedSeen = (0, import_react13.useRef)(/* @__PURE__ */ new Set());
+  const [snap, setSnap] = (0, import_react14.useState)(null);
+  const [projId, setProjId] = (0, import_react14.useState)("");
+  const [catSel, setCatSel] = (0, import_react14.useState)("");
+  const [error, setError] = (0, import_react14.useState)("");
+  const [modal, setModal] = (0, import_react14.useState)("");
+  const [chatOpen, setChatOpen] = (0, import_react14.useState)(false);
+  const [modalNonce, setModalNonce] = (0, import_react14.useState)(0);
+  const [newParent, setNewParent] = (0, import_react14.useState)(null);
+  const [auto, setAuto] = (0, import_react14.useState)({ en: false, ac: 0 });
+  const [detId, setDetId] = (0, import_react14.useState)(null);
+  const [detD, setDetD] = (0, import_react14.useState)(null);
+  const [tk, setTk] = (0, import_react14.useState)(0);
+  const [editOpen, setEditOpen] = (0, import_react14.useState)(false);
+  const [sessId, setSessId] = (0, import_react14.useState)(null);
+  const [fs, setFs] = (0, import_react14.useState)(false);
+  const [presets, setPresets] = (0, import_react14.useState)([]);
+  const [presetDef, setPresetDef] = (0, import_react14.useState)("standard");
+  const [folds, setFolds] = (0, import_react14.useState)({});
+  const endedSeen = (0, import_react14.useRef)(/* @__PURE__ */ new Set());
+  const [chatPrefill, setChatPrefill] = (0, import_react14.useState)(null);
   function openCreate(parent = null) {
     setNewParent(parent);
+    setChatPrefill(null);
+    setModal("task");
+  }
+  function composeTaskFromChat(title, desc) {
+    setChatPrefill({ title, desc });
+    setNewParent(null);
+    setModalNonce((n) => n + 1);
     setModal("task");
   }
   function refresh() {
-    call("taskboard.snapshot").then(setSnap).catch(() => {
+    call("taskboard.snapshot").then((s) => setSnap({ ...s, tasks: Array.isArray(s.tasks) ? s.tasks.map(normalizeTask) : [] })).catch(() => {
     });
   }
   function bump() {
@@ -1959,7 +2388,7 @@ function App({ ctx }) {
     setError(errorMessage(e));
     bump();
   }
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     if (!isOpen) return;
     refresh();
     call("taskboard.presets").then(function(r) {
@@ -1969,12 +2398,12 @@ function App({ ctx }) {
     });
     return ctx.interval(refresh, POLL_MS);
   }, [isOpen]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     if (snap === null || snap.projects.length === 0) return;
     const found = snap.projects.some((p) => p.id === projId);
     if (!found) setProjId(snap.projects[0].id);
   }, [snap]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     setCatSel("");
   }, [projId]);
   function noteEndedSessions(ids) {
@@ -1991,7 +2420,7 @@ function App({ ctx }) {
     } catch {
     }
   }
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     if (projId === "") return;
     call("taskboard.automation", { projectId: projId }).then((r) => {
       setAuto({ en: r.enabled === true, ac: r.active || 0 });
@@ -1999,7 +2428,7 @@ function App({ ctx }) {
     }).catch(() => {
     });
   }, [projId, tk]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     if (detId === null) {
       setDetD(null);
       return;
@@ -2014,13 +2443,13 @@ function App({ ctx }) {
       alive = false;
     };
   }, [detId, tk]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     setEditOpen(false);
   }, [detId]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     setSessId(null);
   }, [detId]);
-  (0, import_react13.useEffect)(function() {
+  (0, import_react14.useEffect)(function() {
     if (!isOpen) return;
     function onKey(ev) {
       if (ev.key !== "Escape") return;
@@ -2083,6 +2512,7 @@ function App({ ctx }) {
     if (values.parentId !== "") payload.parentTaskId = values.parentId;
     return call("taskboard.task.create", payload).then(function() {
       setModal("");
+      setChatPrefill(null);
       bump();
     });
   }
@@ -2130,9 +2560,9 @@ function App({ ctx }) {
   }
   if (!isOpen) return null;
   const projectOptions = projects.length === 0 ? [{ value: "", label: "\u65E0\u5DE5\u4F5C\u533A" }] : projects.map((p) => ({ value: p.id, label: p.name }));
-  const modeSelector = projects.length > 0 && presets.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("span", { style: { display: "inline-flex", alignItems: "center", gap: 2 }, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\u6A21\u5F0F" }),
-    /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+  const modeSelector = projects.length > 0 && presets.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("span", { style: { display: "inline-flex", alignItems: "center", gap: 2 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("span", { className: "tb-sub", children: "\u6A21\u5F0F" }),
+    /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       Sel,
       {
         value: project !== null && project.presetId !== void 0 && project.presetId !== "" ? project.presetId : presetDef,
@@ -2141,10 +2571,10 @@ function App({ ctx }) {
       }
     )
   ] }) : null;
-  const automationButton = projects.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: auto.en ? "tb-btn on" : "tb-btn", onClick: toggleAutomation, children: auto.en ? "\u25CF \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5F00" : "\u25CB \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5173" }) : null;
-  const board = projects.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-empty", children: "\u5C1A\u672A\u53D1\u73B0 DSH \u5DE5\u4F5C\u533A\u3002" }) : /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-board", children: STATUS_ORDER.map(function(status) {
+  const automationButton = projects.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("button", { className: auto.en ? "tb-btn on" : "tb-btn", onClick: toggleAutomation, children: auto.en ? "\u25CF \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5F00" : "\u25CB \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5173" }) : null;
+  const board = projects.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "tb-empty", children: "\u5C1A\u672A\u53D1\u73B0 DSH \u5DE5\u4F5C\u533A\u3002" }) : /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "tb-board", children: STATUS_ORDER.map(function(status) {
     const columnTasks = tasks.filter((t) => t.status === status);
-    return /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+    return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       BoardColumn,
       {
         status,
@@ -2162,7 +2592,7 @@ function App({ ctx }) {
   }) });
   const sidebar = projects.length > 0 ? (
     // key=projId：切换项目时重置侧栏内部的新建/重命名/确认删除状态（原 App 行为）
-    /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       CategorySidebar,
       {
         totalCount: projTasks.length,
@@ -2181,20 +2611,27 @@ function App({ ctx }) {
   ) : null;
   let modalEl = null;
   if (modal === "task") {
-    modalEl = /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+    const taskDraftKey = newTaskDraftPrefix(projId, newParent !== null ? newParent.id : null);
+    modalEl = /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       TModal,
       {
+        draftKey: taskDraftKey,
+        prefill: chatPrefill,
         categories,
         presets,
         tasks: projTasks,
         fixedParent: newParent,
         followName: defaultPresetName,
-        onCancel: () => setModal(""),
+        onCancel: () => {
+          setModal("");
+          setChatPrefill(null);
+        },
         onCreate: createTask
-      }
+      },
+      `${taskDraftKey}#${modalNonce}`
     );
   } else if (editOpen && detD !== null) {
-    modalEl = /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+    modalEl = /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       EModal,
       {
         task: detD.task,
@@ -2207,37 +2644,55 @@ function App({ ctx }) {
       }
     );
   } else if (sessId !== null) {
-    modalEl = /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(SModal, { sessionId: sessId, onClose: () => setSessId(null) });
+    modalEl = /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(SModal, { sessionId: sessId, onClose: () => setSessId(null) });
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(BodyPortal, { children: /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-backdrop", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: fs ? "tb-panel tb-full" : "tb-panel", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-head", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("h2", { className: "tb-title", title: APP_TITLE, children: APP_NAME }),
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: `${APP_SUB} \xB7 ${snap === null ? "\u2026" : `${project !== null ? `${project.name} \xB7 ` : ""}${tasks.length} \u4E2A\u4EFB\u52A1`}` }),
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(Sel, { value: projId, options: projectOptions, onChange: setProjId }),
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "tb-btn", onClick: () => openCreate(), children: "\uFF0B \u4EFB\u52A1" }),
+  return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(BodyPortal, { children: /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "tb-backdrop", children: /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { className: fs ? "tb-panel tb-full" : "tb-panel", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { className: "tb-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("h2", { className: "tb-title", title: APP_TITLE, children: APP_NAME }),
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("span", { className: "tb-sub", children: `${APP_SUB} \xB7 ${snap === null ? "\u2026" : `${project !== null ? `${project.name} \xB7 ` : ""}${tasks.length} \u4E2A\u4EFB\u52A1`}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(Sel, { value: projId, options: projectOptions, onChange: setProjId }),
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("button", { className: "tb-btn", onClick: () => openCreate(), children: "\uFF0B \u4EFB\u52A1" }),
+      projects.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
+        "button",
+        {
+          className: chatOpen ? "tb-btn on" : "tb-btn",
+          title: chatOpen ? "\u6536\u8D77\u89C4\u5212\u52A9\u624B" : "\u6253\u5F00\u89C4\u5212\u52A9\u624B\uFF08\u7ED1\u5B9A\u5F53\u524D\u9879\u76EE\uFF1B\u53EA\u7814\u7A76\u89C4\u5212\uFF0C\u4E0D\u6267\u884C\u5DE5\u4F5C\uFF09",
+          onClick: () => setChatOpen(!chatOpen),
+          children: chatOpen ? "\u25CF \u5BF9\u8BDD\uFF1A\u5F00" : "\u25CB \u5BF9\u8BDD"
+        }
+      ),
       modeSelector,
       automationButton,
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-spacer" }),
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)(
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("span", { className: "tb-spacer" }),
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(
         "button",
         {
           className: "tb-btn",
           title: fs ? "\u8FD8\u539F\u7A97\u53E3\u5927\u5C0F\uFF08Esc \u9000\u51FA\u5168\u5C4F\uFF09" : "\u5168\u5C4F\u663E\u793A\uFF08Esc \u9000\u51FA\u5168\u5C4F\uFF09",
           onClick: () => setFs(!fs),
           children: [
-            /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(FullscreenIcon, { active: fs }),
+            /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(FullscreenIcon, { active: fs }),
             fs ? "\u8FD8\u539F" : "\u5168\u5C4F"
           ]
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "tb-btn", onClick: () => setOpen(false), children: "\u5173\u95ED" })
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("button", { className: "tb-btn", onClick: () => setOpen(false), children: "\u5173\u95ED" })
     ] }),
-    error !== "" && /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-err", children: error }),
-    /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-layout", children: [
+    error !== "" && /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "tb-err", children: error }),
+    /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)("div", { className: "tb-layout", children: [
       sidebar,
-      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-main tb-scroll", children: board })
+      /* @__PURE__ */ (0, import_jsx_runtime16.jsx)("div", { className: "tb-main tb-scroll", children: board }),
+      chatOpen && project !== null && /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
+        ChatPanel,
+        {
+          ctx,
+          projectId: projId,
+          projectName: project.name,
+          onComposeTask: composeTaskFromChat
+        }
+      )
     ] }),
-    detD !== null && /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+    detD !== null && /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       TaskDetail,
       {
         detail: detD,
@@ -2261,7 +2716,7 @@ function App({ ctx }) {
 }
 
 // src/client/index.tsx
-var import_jsx_runtime16 = require("react/jsx-runtime");
+var import_jsx_runtime17 = require("react/jsx-runtime");
 var name = "@vlln/dsh-plugin-taskboard";
 var inject = ["timer", "slots", "sessions"];
 function apply(ctx) {
@@ -2272,7 +2727,7 @@ function apply(ctx) {
       return slots.register(
         { name: "sidebar.footer.action", id: "tb-entry", order: 30, label: APP_NAME },
         function() {
-          return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(EntryBtn, {});
+          return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(EntryBtn, {});
         }
       );
     });
@@ -2280,7 +2735,7 @@ function apply(ctx) {
       return slots.register(
         { name: "shell.overlay", id: "tb-board", order: 40, label: APP_NAME },
         function() {
-          return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(App, { ctx });
+          return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(App, { ctx });
         }
       );
     });

@@ -23,6 +23,10 @@ export interface PublicTask {
   sessionId: string | null
   /** 关联主任务 id（DSH-14）；null = 顶层任务 */
   parentTaskId: string | null
+  /** DSH-14 依赖序：子任务总数 / 已解除依赖数（done+canceled）/ 仍阻塞数（旧 host 响应可能缺省，用 ?? 0 防御） */
+  subtaskTotal: number
+  subtaskDone: number
+  subtaskOpen: number
 }
 
 /** host domain.publicCats 输出 */

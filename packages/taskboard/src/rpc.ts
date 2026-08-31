@@ -11,6 +11,7 @@ import type { TaskDomain } from './domain'
 import type { TaskScheduler } from './auto'
 import type { PresetRegistry } from './presets'
 import type { SessionView } from './sessionview'
+import type { ChatAdvisor } from './chat'
 
 /** 请求体大小上限（超限直接断开连接，防大包打爆 host） */
 const MAX_BODY = 1024 * 1024
@@ -25,6 +26,8 @@ export interface RpcDeps {
   presets: PresetRegistry
   /** DSH-15：会话查看层（存活/结束登记/回放），看板「查看会话」的 host 数据源 */
   sessionView: SessionView
+  /** AIDO 对话（聊天面板）：按项目常驻会话 + 流式 feed */
+  chat: ChatAdvisor
 }
 
 /** 统一响应壳：方法异常按 code 结构化回传，客户端据此分支（方法可同步可异步，统一 await） */
@@ -78,7 +81,7 @@ function json(res: ServerResponse, status: number, payload: unknown): void {
  * （guard 内统一等待持久化 loaded 并捕获结构化错误）。
  */
 export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  const { loaded, store, persist, syncWorkspaces, domain, scheduler, presets, sessionView } = deps
+  const { loaded, store, persist, syncWorkspaces, domain, scheduler, presets, sessionView, chat } = deps
 
   const rpcMethods: Record<string, (a: Record<string, unknown>) => unknown> = {
     'taskboard.snapshot': () => {
@@ -146,6 +149,23 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
     'taskboard.session.transcript': (a) => {
       const sessionId = str(a.sessionId, 'sessionId', 80)
       return sessionView.transcript(sessionId)
+    },
+    // ---- AIDO 对话（聊天面板）：项目绑定的人类 ↔ 助理会话 ----
+    'chat.status': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.status(a)
+    },
+    'chat.send': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.send(a)
+    },
+    'chat.poll': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.poll(a)
+    },
+    'chat.cancel': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.cancel(a)
     },
   }
 

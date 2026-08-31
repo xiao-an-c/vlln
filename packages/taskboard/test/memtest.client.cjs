@@ -2,7 +2,9 @@
  * AIDO taskboard client —— 内存浏览器（jsdom）冒烟测试。
  * 用法：node test/memtest.client.cjs
  * 加载真实构建产物 .dsh-plugin/client.js，mock /taskboard-rpc，
- * 断言：入口按钮 / 看板渲染 / 列折叠 / Markdown / 详情抽屉 / CAS RPC / 新建弹窗 / Esc 分层。
+ * 断言：入口按钮 / 看板渲染 / 列折叠 / Markdown / 详情抽屉 / CAS RPC / 新建弹窗 / Esc 分层 /
+ *       草稿记录（DSH-19：评论按任务、新建按项目/子任务上下文，关闭不丢、成功即清）/
+ *       AIDO 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）。
  * 全程进程内完成，不需要真实浏览器。
  *
  * 测试依赖（react / react-dom / jsdom）刻意不入仓库主依赖（官方 bundle 包从简）：
@@ -34,6 +36,7 @@ global.KeyboardEvent = dom.window.KeyboardEvent
 global.MouseEvent = dom.window.MouseEvent
 global.Event = dom.window.Event
 global.Node = dom.window.Node
+global.localStorage = dom.window.localStorage
 global.getComputedStyle = dom.window.getComputedStyle
 global.requestAnimationFrame = (cb) => setTimeout(cb, 0)
 global.cancelAnimationFrame = (id) => clearTimeout(id)
@@ -71,6 +74,7 @@ for (let i = 0; i < doneCount; i++) {
     description: '', status: 'done', priority: 'low', labels: [], version: 3, claimedBy: null,
     reviewResult: '', createdAt: '2026-08-28T01:00:00.000Z', updatedAt: `2026-08-28T0${i % 10}:30:00.000Z`,
     categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   })
 }
 const tasks = [
@@ -79,30 +83,44 @@ const tasks = [
     description: '**加粗** 与 `code`', status: 'backlog', priority: 'high', labels: [], version: 1,
     claimedBy: null, reviewResult: '', createdAt: '2026-08-28T08:00:00.000Z', updatedAt: '2026-08-28T08:00:00.000Z',
     categoryId: 'cat-a', presetId: null, sessionId: null, parentTaskId: null,
+    // DSH-14 依赖序：3 个子任务（DSH-8 已取消 / DSH-2、DSH-3 未完成）→ 进度 1/3，2 个未完成依赖
+    subtaskTotal: 3, subtaskDone: 1, subtaskOpen: 2,
+  },
+  {
+    // 已取消的依赖子任务：依赖解除（canceled），但仍挂在 DSH-1 下；排在 DSH-2 之前以验证依赖序展示
+    id: 'task-8', identifier: 'DSH-8', projectId: 'ws-1', title: '已取消的依赖子任务', description: '',
+    status: 'canceled', priority: 'low', labels: [], version: 2, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T07:30:00.000Z', updatedAt: '2026-08-28T07:40:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-1',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
   {
     id: 'task-2', identifier: 'DSH-2', projectId: 'ws-1', title: '实现导出功能', description: '',
     status: 'todo', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
     createdAt: '2026-08-28T07:00:00.000Z', updatedAt: '2026-08-28T07:00:00.000Z',
     categoryId: null, presetId: 'code', sessionId: null, parentTaskId: 'task-1',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
   {
     id: 'task-3', identifier: 'DSH-3', projectId: 'ws-1', title: '性能优化', description: '',
     status: 'in_progress', priority: 'urgent', labels: [], version: 2, claimedBy: 'taskboard-auto-abc',
     reviewResult: '', createdAt: '2026-08-28T06:00:00.000Z', updatedAt: '2026-08-28T06:30:00.000Z',
     categoryId: null, presetId: null, sessionId: 'sess-1', parentTaskId: 'task-1',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
   {
     id: 'task-6', identifier: 'DSH-6', projectId: 'ws-1', title: '已结束的会话任务', description: '',
     status: 'in_review', priority: 'medium', labels: [], version: 5, claimedBy: null,
     reviewResult: '已完成', createdAt: '2026-08-28T05:00:00.000Z', updatedAt: '2026-08-28T05:30:00.000Z',
     categoryId: null, presetId: null, sessionId: 'sess-gone', parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
   {
     id: 'task-7', identifier: 'DSH-7', projectId: 'ws-1', title: '历史无 cwd 会话任务', description: '',
     status: 'backlog', priority: 'low', labels: [], version: 1, claimedBy: null,
     reviewResult: '', createdAt: '2026-08-28T04:00:00.000Z', updatedAt: '2026-08-28T04:00:00.000Z',
     categoryId: null, presetId: null, sessionId: 'sess-legacy', parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
   ...doneTasks,
 ]
@@ -113,6 +131,23 @@ const snapshotData = {
   }],
   tasks,
   statuses: ['backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done', 'canceled'],
+}
+// DSH-20：AIDO 对话面板的 host feed double（含官方工具标题 / toolend 配对 / 回落工具名）
+const chatState = {
+  pollCalls: 0,
+  busy: false,
+  feed: [
+    { seq: 1, kind: 'notice', text: 'AIDO 规划助手已就绪 · 只研究不执行 · 工作目录 /tmp/dsh' },
+    { seq: 2, kind: 'user', text: '看看这个项目是做什么的' },
+    { seq: 3, kind: 'delta', text: '它在' },
+    { seq: 4, kind: 'delta', text: '做插件。' },
+    { seq: 5, kind: 'tool', name: 'bash', callId: 'c1', title: 'ls -la /tmp/dsh', card: 'terminal' },
+    { seq: 6, kind: 'toolend', callId: 'c1', name: 'bash', error: false, title: '命令完成' },
+    { seq: 7, kind: 'tool', name: 'mystery_tool', callId: 'c2' },
+    { seq: 8, kind: 'toolend', callId: 'c2', name: 'mystery_tool', error: true },
+    { seq: 9, kind: 'assistant', text: '**DSH 插件仓库**，看板是对话的主要话题。' },
+    { seq: 10, kind: 'turn', phase: 'end' },
+  ],
 }
 function rpcHandle(body) {
   rpcCalls.push({ method: body.method, args: body.args })
@@ -147,6 +182,18 @@ function rpcHandle(body) {
     case 'taskboard.category.delete': return { ok: true, data: { categories: [], unassigned: 0 } }
     case 'taskboard.automation.set': return { ok: true, data: { enabled: body.args.enabled === true, active: 0, ended: [] } }
     case 'taskboard.project.preset': return { ok: true, data: { projectId: body.args.projectId, presetId: body.args.presetId } }
+    // DSH-20：AIDO 对话面板（ChatPanel）
+    case 'chat.status': return { ok: true, data: { ready: true, busy: chatState.busy, sessionId: 'aido-chat-ws-1-1-deadbeef' } }
+    case 'chat.poll': {
+      chatState.pollCalls++
+      const since = typeof body.args.since === 'number' ? body.args.since : 0
+      return { ok: true, data: { items: chatState.feed.filter((i) => i.seq > since), busy: chatState.busy } }
+    }
+    case 'chat.send': {
+      chatState.feed.push({ seq: chatState.feed.length + 1, kind: 'user', text: body.args.text })
+      return { ok: true, data: { ok: true, sessionId: 'aido-chat-ws-1-1-deadbeef' } }
+    }
+    case 'chat.cancel': return { ok: true, data: { ok: true } }
     // DSH-15：会话查看层
     case 'taskboard.session.view': {
       const info = {
@@ -268,7 +315,10 @@ function rpc(name) {
   check('卡片角标：分类 #后端 与 ⚡Code PTC', text('.tb-card .tb-cp').includes('#后端') && text('.tb-card .tb-cp').includes('⚡Code PTC'))
   // DSH-14：卡片关联角标（子任务 ↗ 主任务编号；主任务 ↳ 子任务计数）
   check('卡片角标：子任务显示 ↗DSH-1 主任务编号', all('.tb-card').some((el) => el.textContent.includes('DSH-2 · v1') && el.textContent.includes('↗DSH-1')))
-  check('卡片角标：主任务显示 ↳ 子任务×2', all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1') && el.textContent.includes('↳ 子任务×2')))
+  // DSH-14 返工（依赖序）：主任务卡片显示完成进度 + 未完成依赖 ⛔ 告警
+  check('卡片角标：主任务显示依赖进度 ↳ 子任务 1/3', all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1') && el.textContent.includes('↳ 子任务 1/3')))
+  check('卡片角标：未完成依赖显示 ⛔ 依赖未完成×2', all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1') && el.textContent.includes('⛔ 依赖未完成×2')))
+  check('卡片角标：无未完成依赖的子任务卡片无 ⛔ 告警', all('.tb-card').every((el) => !(el.textContent.includes('DSH-2 · v1') && el.textContent.includes('⛔'))))
   check('分类侧栏：全部/未分类/后端', text('.tb-cati .nm').includes('全部') && text('.tb-cati .nm').includes('未分类') && text('.tb-cati .nm').includes('后端'))
 
   // done 列折叠（8 > 6 自动折叠）
@@ -289,15 +339,25 @@ function rpc(name) {
   check('人工权威操作区 + 批准按钮', text('.tb-sec').includes('人工权威操作') && all('.tb-act button').some((b) => b.textContent === '批准 → 待认领'))
   check('评论列表渲染', text('.tb-cm').includes('human:web-client') && text('.tb-cm').includes('请尽快处理'))
 
-  // DSH-14：抽屉关联任务区（DSH-1 是主任务：无主任务 + 2 个子任务）+ 双向链接导航
+  // DSH-14：抽屉关联任务区（DSH-1 是主任务：无主任务 + 3 个子任务，其中 2 个未完成依赖）+ 双向链接导航
   check('抽屉头部：主任务选择器行', all('.tb-dcat').some((el) => el.textContent.includes('主任务')))
   check('关联任务区：主任务显示「无（顶层任务）」', all('.tb-linkrow').some((row) => row.textContent.includes('↗ 主任务') && row.textContent.includes('无（顶层任务）')))
-  check('关联任务区：子任务列表计数 ×2', text('.tb-linkrow').includes('↳ 子任务（2）'))
+  check('关联任务区：子任务计数显示完成进度 1/3', text('.tb-linkrow').includes('↳ 子任务（1/3）'))
   check('关联任务区：列出 DSH-2 与 DSH-3', all('.tb-link').some((b) => b.textContent.includes('DSH-2 · 实现导出功能'))
     && all('.tb-link').some((b) => b.textContent.includes('DSH-3 · 性能优化')))
+  // DSH-14 返工（依赖序）：未完成依赖告警横幅 + 子任务列表未完成排前（DSH-8 已取消沉底）
+  check('详情：未完成依赖显示告警横幅（列出 DSH-2、DSH-3）', (() => {
+    const warn = document.querySelector('.tb-depwarn')
+    return warn !== null && warn.textContent.includes('子任务是依赖项') && warn.textContent.includes('DSH-2、DSH-3') && warn.textContent.includes('认领 / 提交验收')
+  })())
+  check('详情：子任务列表按依赖序排列（未完成排前，已取消 DSH-8 沉底）', (() => {
+    const rows = all('.tb-linkrow.sub')
+    return rows.length === 3 && rows[0].textContent.includes('DSH-2') && rows[1].textContent.includes('DSH-3') && rows[2].textContent.includes('DSH-8')
+  })())
   click(all('.tb-link').find((b) => b.textContent.includes('DSH-2')))
   await waitFor(() => text('.tb-dh').includes('DSH-2 · 版本'), 'drawer switched to DSH-2')
   check('双向链接：点子任务跳转到子任务抽屉', text('.tb-dh').includes('DSH-2 · 版本'))
+  check('详情：无未完成依赖的子任务抽屉无告警横幅', document.querySelector('.tb-depwarn') === null)
   await waitFor(() => all('.tb-linkrow').some((row) => row.textContent.includes('↗ 主任务') && row.textContent.includes('DSH-1 · 修复登录 bug')), 'parent link row in DSH-2 drawer')
   check('双向链接：子任务抽屉反向显示主任务', all('.tb-linkrow').some((row) => row.textContent.includes('↗ 主任务') && row.textContent.includes('DSH-1 · 修复登录 bug')))
   click(all('.tb-link').find((b) => b.textContent.includes('DSH-1 · 修复登录 bug')))
@@ -328,6 +388,47 @@ function rpc(name) {
   cmt.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
   await waitFor(() => rpc('taskboard.task.comment').length > 0, 'comment rpc')
   check('评论 RPC（Markdown 正文）', rpc('taskboard.task.comment')[0].args.body === '新评论内容')
+
+  // ---- DSH-19：评论草稿（按任务隔离；关闭抽屉/切换任务不丢，发送成功才清除；静默恢复 + × 清空） ----
+  const draftsRaw = () => localStorage.getItem('dsh-taskboard-drafts-v1') || ''
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea').value === '', 'cmt cleared after first send')
+  check('评论发送成功后输入框清空', document.querySelector('.tb-cmtwrap textarea').value === '')
+  check('评论发送成功后草稿条目清除', !draftsRaw().includes('cmt:task-1'))
+  check('无「恢复」提示元素（静默恢复）', document.querySelector('.tb-drafthint') === null)
+  // 输入但不发送 → 即时落 localStorage；内容非空出现 × 清空按钮
+  type(document.querySelector('.tb-cmtwrap textarea'), '这是 DSH-1 的待发草稿')
+  await waitFor(() => draftsRaw().includes('cmt:task-1') && draftsRaw().includes('待发草稿'), 'cmt draft saved')
+  check('评论输入即时保存草稿（cmt:<taskId>）', draftsRaw().includes('cmt:task-1') && draftsRaw().includes('待发草稿'))
+  check('输入后评论框出现 × 清空按钮', document.querySelector('.tb-cmtwrap .tb-mde-clr') !== null)
+  // 关抽屉 → 重开 → 草稿静默恢复（关闭不丢）
+  pressEscape()
+  await waitFor(() => document.querySelector('.tb-detail') === null, 'drawer closed for cmt draft')
+  click(all('.tb-card').find((el) => el.textContent.includes('DSH-1')))
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea')?.value === '这是 DSH-1 的待发草稿', 'cmt draft restored')
+  check('关闭抽屉后重开：评论草稿静默恢复', document.querySelector('.tb-cmtwrap textarea').value === '这是 DSH-1 的待发草稿')
+  // 草稿按任务隔离：DSH-2 为空（无 × 按钮）、DSH-1 保留
+  click(all('.tb-link').find((b) => b.textContent.includes('DSH-2')))
+  await waitFor(() => text('.tb-dh').includes('DSH-2 · 版本'), 'drawer at DSH-2 for isolation')
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea') !== null, 'DSH-2 cmtbox mounted')
+  check('切换任务：DSH-2 评论框为空且无 ×（草稿互不串扰）', document.querySelector('.tb-cmtwrap textarea').value === '' && document.querySelector('.tb-cmtwrap .tb-mde-clr') === null)
+  click(all('.tb-link').find((b) => b.textContent.includes('DSH-1 · 修复登录 bug')))
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea')?.value === '这是 DSH-1 的待发草稿', 'draft survives switch back')
+  check('切回 DSH-1：草稿仍在', document.querySelector('.tb-cmtwrap textarea').value === '这是 DSH-1 的待发草稿')
+  // × 清空：一键清空内容并同步移除草稿，随后按钮隐藏
+  click(document.querySelector('.tb-cmtwrap .tb-mde-clr'))
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea').value === '' && !draftsRaw().includes('cmt:task-1'), 'cmt cleared by x')
+  check('× 清空按钮：点击后评论框清空且草稿移除', document.querySelector('.tb-cmtwrap textarea').value === '' && !draftsRaw().includes('cmt:task-1'))
+  check('清空后 × 按钮隐藏', document.querySelector('.tb-cmtwrap .tb-mde-clr') === null)
+  // 重新输入草稿，供下方发送用例使用
+  type(document.querySelector('.tb-cmtwrap textarea'), '这是 DSH-1 的待发草稿')
+  await waitFor(() => draftsRaw().includes('cmt:task-1'), 'cmt draft retyped')
+  // 发送恢复的草稿 → RPC 正文正确 + 草稿清除
+  document.querySelector('.tb-cmtwrap textarea').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+  await waitFor(() => rpc('taskboard.task.comment').length >= 2, 'restored comment sent')
+  check('恢复草稿发送 RPC 正文正确', rpc('taskboard.task.comment')[1].args.body === '这是 DSH-1 的待发草稿')
+  await waitFor(() => document.querySelector('.tb-cmtwrap textarea').value === '', 'cmt box cleared after restored send')
+  await waitFor(() => !draftsRaw().includes('cmt:task-1'), 'cmt draft removed after send')
+  check('发送成功后评论框与草稿一并清除', document.querySelector('.tb-cmtwrap textarea').value === '' && !draftsRaw().includes('cmt:task-1'))
 
   // 编辑弹窗（面板级）→ 保存 → update RPC
   click(all('.tb-act button').find((b) => b.textContent.includes('编辑信息')))
@@ -368,6 +469,56 @@ function rpc(name) {
   check('新建任务 RPC（标题/默认优先级/初始状态，无主任务）', createArgs.title === '全新任务' && createArgs.priority === 'medium' && createArgs.startStatus === 'backlog' && createArgs.parentTaskId === undefined)
   await waitFor(() => document.querySelector('.tb-form') === null, 'create modal closed')
   check('创建成功后弹窗关闭', document.querySelector('.tb-form') === null)
+
+  // ---- DSH-19：新建任务草稿（按项目作用域；Esc/取消不丢，创建成功即清；子任务上下文独立） ----
+  click(all('.tb-head button').find((b) => b.textContent === '＋ 任务'))
+  await waitFor(() => document.querySelector('.tb-form'), 'create modal for draft')
+  type(document.querySelector('.tb-form input'), '草稿任务标题')
+  type(document.querySelector('.tb-form textarea'), '草稿任务描述')
+  await waitFor(() => draftsRaw().includes('new:ws-1/title') && draftsRaw().includes('new:ws-1/desc'), 'task draft saved')
+  check('新建任务：标题/描述草稿即时保存', draftsRaw().includes('草稿任务标题') && draftsRaw().includes('草稿任务描述'))
+  // Esc（事件目标=内部元素）只关弹窗不落面板层；取消语义保留草稿
+  pressEscapeOn(document.body)
+  await waitFor(() => document.querySelector('.tb-form') === null, 'create modal esc closed')
+  check('Esc/取消关闭新建弹窗后草稿保留', draftsRaw().includes('new:ws-1/title'))
+  click(all('.tb-head button').find((b) => b.textContent === '＋ 任务'))
+  await waitFor(() => document.querySelector('.tb-form input')?.value === '草稿任务标题', 'title draft restored')
+  await waitFor(() => document.querySelector('.tb-form textarea')?.value === '草稿任务描述', 'desc draft restored')
+  check('重开新建弹窗：标题/描述静默恢复且描述框出现 ×', document.querySelector('.tb-form input').value === '草稿任务标题'
+    && document.querySelector('.tb-form textarea').value === '草稿任务描述'
+    && document.querySelector('.tb-form .tb-mde-clr') !== null)
+  // × 清空描述：内容与 new:ws-1/desc 草稿同步移除，标题草稿不受影响
+  click(document.querySelector('.tb-form .tb-mde-clr'))
+  await waitFor(() => document.querySelector('.tb-form textarea').value === '' && !draftsRaw().includes('new:ws-1/desc'), 'desc cleared by x')
+  check('× 清空按钮：描述清空且草稿移除（标题草稿保留）', document.querySelector('.tb-form textarea').value === ''
+    && !draftsRaw().includes('new:ws-1/desc') && draftsRaw().includes('new:ws-1/title'))
+  check('清空后 × 按钮隐藏', document.querySelector('.tb-form .tb-mde-clr') === null)
+  // 创建成功 → 草稿清除
+  click(all('.tb-form button').find((b) => b.textContent === '创建'))
+  await waitFor(() => document.querySelector('.tb-form') === null, 'modal closed after draft create')
+  await waitFor(() => !draftsRaw().includes('new:ws-1/'), 'task drafts cleared after create')
+  check('创建成功后标题/描述草稿清除', !draftsRaw().includes('new:ws-1/'))
+  click(all('.tb-head button').find((b) => b.textContent === '＋ 任务'))
+  await waitFor(() => document.querySelector('.tb-form'), 'create modal reopen empty')
+  check('草稿清除后再开弹窗为空且无 ×', document.querySelector('.tb-form input').value === '' && document.querySelector('.tb-form .tb-mde-clr') === null)
+  pressEscapeOn(document.body)
+  await waitFor(() => document.querySelector('.tb-form') === null, 'create modal closed (cleanup)')
+  // 子任务上下文草稿独立：new:<project> ≠ new:<project>|sub:<parent>
+  click(all('.tb-head button').find((b) => b.textContent === '＋ 任务'))
+  await waitFor(() => document.querySelector('.tb-form'), 'generic create for isolation')
+  type(document.querySelector('.tb-form input'), '普通新建草稿')
+  await waitFor(() => draftsRaw().includes('普通新建草稿'), 'generic draft saved')
+  pressEscapeOn(document.body)
+  await waitFor(() => document.querySelector('.tb-form') === null, 'generic modal closed')
+  click(all('.tb-card').find((el) => el.textContent.includes('DSH-1')))
+  await waitFor(() => document.querySelector('.tb-detail'), 'drawer for isolation')
+  click(all('.tb-act button').find((b) => b.textContent === '＋ 新建子任务'))
+  await waitFor(() => document.querySelector('.tb-form'), 'subtask modal for isolation')
+  check('子任务草稿独立：普通新建草稿不出现在子任务弹窗', document.querySelector('.tb-form input').value === '' && document.querySelector('.tb-form .tb-mde-clr') === null)
+  pressEscapeOn(document.body)
+  await waitFor(() => document.querySelector('.tb-form') === null, 'subtask modal closed (isolation cleanup)')
+  pressEscape()
+  await waitFor(() => document.querySelector('.tb-detail') === null, 'drawer closed (isolation cleanup)')
 
   // DSH-15：会话结束可见性——运行中/已结束会话都能打开；历史无 cwd 会话走内置回放
   // （自动化轮询带 ended → 触发一次基线刷新）
@@ -431,9 +582,47 @@ function rpc(name) {
   check('旧形状详情响应：关联区降级显示 无（顶层任务）/ 子任务（0）',
     all('.tb-linkrow').some((row) => row.textContent.includes('↗ 主任务') && row.textContent.includes('无（顶层任务）'))
     && text('.tb-linkrow').includes('↳ 子任务（0）'))
+  check('旧形状详情响应：依赖进度缺省按 0 处理，无告警横幅不崩溃', document.querySelector('.tb-depwarn') === null)
   pressEscape()
   await waitFor(() => document.querySelector('.tb-detail') === null, 'legacy-shape drawer closed')
   check('旧形状详情响应：Esc 正常关闭抽屉', document.querySelector('.tb-detail') === null && document.querySelector('.tb-panel') !== null)
+
+  // DSH-20：AIDO 对话面板（ChatPanel）——官方工具标题 / toolend 状态 / 发送 / 关闭重开回放
+  click(all('.tb-head button').find((b) => b.textContent === '○ 对话'))
+  await waitFor(() => document.querySelector('.tbcc'), 'chat panel open')
+  await waitFor(() => text('.tbcc-bubble') === '看看这个项目是做什么的', 'user bubble')
+  check('chat：面板定位为规划助手（标题 + 就绪通知只研究不执行）', text('.tbcc-title').includes('规划助手')
+    && all('.tbcc-notice').some((el) => el.textContent.includes('只研究不执行')))
+  check('chat：人类消息右对齐气泡非空（修复前空事件读法渲染空泡）', text('.tbcc-bubble') === '看看这个项目是做什么的')
+  check('chat：助手消息 Markdown 渲染', text('.tbcc-assistant').includes('DSH 插件仓库') && document.querySelector('.tbcc-assistant strong') !== null)
+  const toolTitles = all('.tbcc-toolRow .tbcc-toolTitle').map((el) => el.textContent)
+  check('chat：工具行展示官方 presenter 标题（bash → 命令）', toolTitles[0] === 'ls -la /tmp/dsh')
+  check('chat：无官方视图的工具回落工具名（不再显示字面量 tool）', toolTitles[1] === 'mystery_tool')
+  check('chat：toolend 配对回填 完成✓ / 出错✕ 状态徽标', all('.tbcc-toolMark')[0].textContent === '✓'
+    && all('.tbcc-toolMark')[1].textContent === '✕' && all('.tbcc-toolRow')[1].className.includes('err'))
+  check('chat：统计 caption 计数', text('.tbcc-stats').includes('1 问'))
+  // 发送：Enter 提交 → chat.send 进 mock feed → 下一轮 poll 拉回气泡
+  type(document.querySelector('.tbcc-input'), '再讲讲 taskboard')
+  click(document.querySelector('.tbcc-card .tbcc-primary'))
+  await waitFor(() => rpc('chat.send').length === 1, 'chat.send rpc')
+  await waitFor(() => all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'), 'sent bubble echoed')
+  check('chat：发送后消息经 feed 回显为气泡', all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'))
+  // 关闭 → 重开：面板从 since=0 全量回放 host feed，历史不丢（DSH-20 问题 2 的进程内回归口）
+  click(all('.tb-head button').find((b) => b.textContent === '● 对话：开'))
+  await waitFor(() => document.querySelector('.tbcc') === null, 'chat panel closed')
+  check('chat：面板可收起', document.querySelector('.tbcc') === null)
+  click(all('.tb-head button').find((b) => b.textContent === '○ 对话'))
+  await waitFor(() => text('.tbcc-bubble').includes('看看这个项目是做什么的'), 'history replayed after reopen')
+  check('chat：重开面板历史完整回放（气泡/工具官方标题仍在）', all('.tbcc-toolRow .tbcc-toolTitle').some((el) => el.textContent === 'ls -la /tmp/dsh')
+    && all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'))
+  // 「变成任务」：最后一条助手回复预填新建任务弹窗
+  click(document.querySelector('.tbcc-composeBtn'))
+  await waitFor(() => document.querySelector('.tb-form'), 'create modal from chat')
+  check('chat：变成任务把助手回复预填进新建弹窗', document.querySelector('.tb-form input').value.includes('DSH 插件仓库'))
+  pressEscapeOn(document.body)
+  await waitFor(() => document.querySelector('.tb-form') === null, 'create modal closed after compose')
+  click(all('.tb-head button').find((b) => b.textContent === '● 对话：开'))
+  await waitFor(() => document.querySelector('.tbcc') === null, 'chat panel closed at end')
 
   // toast（会话打开）
   // 摘要

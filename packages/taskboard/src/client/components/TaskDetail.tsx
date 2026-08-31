@@ -56,6 +56,11 @@ function WidenIcon() {
   )
 }
 
+/** DSH-14 依赖序：依赖解除 = done/canceled（0 = 仍阻塞排前；1 = 已解除沉底） */
+function depsRank(sub: { status: string }): number {
+  return sub.status === 'done' || sub.status === 'canceled' ? 1 : 0
+}
+
 export function TaskDetail(props: {
   detail: TaskDetailData
   categories: CategoryInfo[]
@@ -188,6 +193,13 @@ export function TaskDetail(props: {
   // （undefined !== null 会误入主任务分支，渲染即抛错、整棵 React 树卸载——浮层消失的根因）
   const parent = detail.parent ?? null
   const subtaskList = Array.isArray(detail.subtasks) ? detail.subtasks : []
+  // DSH-14 依赖序：进度计数（旧 host 响应缺字段按 0 防御）
+  const subtaskTotal = task.subtaskTotal ?? subtaskList.length
+  const subtaskDone = task.subtaskDone ?? 0
+  const subtaskOpen = task.subtaskOpen ?? 0
+  // 子任务列表按依赖序展示：未完成的依赖排前（先执行子任务），已解除依赖（done/canceled）沉底
+  const subtasksByDeps = subtaskList.slice().sort((a, b) => depsRank(a) - depsRank(b))
+  const openIdentifiers = subtaskList.filter((s) => depsRank(s) === 0).map((s) => s.identifier).join('、')
 
   return (
     <div className={wide ? 'tb-detail tb-dwide' : 'tb-detail'}>
@@ -266,7 +278,8 @@ export function TaskDetail(props: {
             <button className="dng" onClick={() => setConfirmDelete(true)}>删除任务（连同评论）</button>
           )}
         </div>
-        {/* DSH-14：Obsidian 式双向链接——子任务可反向跳主任务，主任务列出全部子任务 */}
+        {/* DSH-14：Obsidian 式双向链接——子任务可反向跳主任务，主任务列出全部子任务；
+            返工补依赖序：子任务是依赖项，未完成依赖排前并给出告警横幅 */}
         <div className="tb-sec">关联任务（子任务 ↔ 主任务）</div>
         <div className="tb-linkrow">
           <span className="tb-sub">↗ 主任务</span>
@@ -279,9 +292,14 @@ export function TaskDetail(props: {
           )}
         </div>
         <div className="tb-linkrow">
-          <span className="tb-sub">↳ 子任务（{subtaskList.length}）</span>
+          <span className="tb-sub">↳ 子任务（{subtaskTotal > 0 ? `${subtaskDone}/${subtaskTotal}` : '0'}）</span>
         </div>
-        {subtaskList.map((sub) => (
+        {subtaskOpen > 0 && (
+          <div className="tb-depwarn" role="note">
+            ⛔ 子任务是依赖项：还有 {subtaskOpen} 个未完成（{openIdentifiers}）。需先完成全部子任务，本任务才能被认领 / 提交验收。
+          </div>
+        )}
+        {subtasksByDeps.map((sub) => (
           <div className="tb-linkrow sub" key={sub.id}>
             <button className="tb-link" title="打开子任务" onClick={() => onOpenTask(sub.id)}>
               {sub.identifier} · {sub.title}
@@ -309,7 +327,8 @@ export function TaskDetail(props: {
             </div>
           </div>
         ))}
-        <CmtBox onSend={comment} />
+        {/* DSH-19：key=任务 id——切换任务即重挂评论框，恢复/保存对应任务的草稿（互不串扰） */}
+        <CmtBox key={task.id} taskKey={task.id} onSend={comment} />
       </div>
     </div>
   )

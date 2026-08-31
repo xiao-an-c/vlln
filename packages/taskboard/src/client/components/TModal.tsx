@@ -9,10 +9,14 @@
 //   5. 创建失败错误就地显示（此前错误写在弹窗遮罩后面的 .tb-err 上，用户看不见）。
 // DSH-8 优化：描述 textarea → MdEditor（Markdown 编辑/预览 + ⛶ 全屏输入）；
 //   编辑器不包 <label>（label 会把内部按钮点击转发给第一个可标注控件，见 DSH-7 Sel 教训），改用 .tb-field。
+// DSH-19 草稿：标题/描述按「项目（+ 子任务上下文）」作用域存 localStorage 草稿——
+//   取消/Esc/遮罩关闭不丢，重开静默恢复（无任何「恢复」提示），描述框内容非空时右上角 × 一键清空；
+//   创建成功才清除（失败保持打开，草稿留着便于重试）。
 import { useState, useEffect } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Sel } from './Sel'
 import { MdEditor } from './MdEditor'
+import { clearDraft, loadDraft, saveDraft } from '../draft'
 import { errorMessage } from '../util'
 import { PRIORITY_LABELS, STATUS_LABELS } from '../state'
 import type { CategoryInfo, PresetInfo, PublicTask, RelatedTaskInfo, SelectOption, TaskFormValues } from '../types'
@@ -29,13 +33,19 @@ export function TModal(props: {
   fixedParent: RelatedTaskInfo | null
   /** 项目默认执行模式名（「跟随项目（standard）」提示用） */
   followName: string
+  /** DSH-19：新建草稿的作用域键前缀（App 按「项目 + 主任务上下文」生成；标题/描述各拼 /title /desc） */
+  draftKey: string
+  /** AIDO 对话「变成任务」预填（优先于草稿；提交/取消后由 App 清除，不改变草稿作用域语义） */
+  prefill?: { title: string; desc: string } | null
   onCancel: () => void
   /** 创建：成功 resolve 关窗；失败 reject 保持打开并就地显示错误 */
   onCreate: (values: TaskFormValues) => Promise<unknown>
 }) {
-  const { categories, presets, tasks, fixedParent, followName, onCancel, onCreate } = props
-  const [title, setTitle] = useState('')
-  const [desc, setDesc] = useState('')
+  const { categories, presets, tasks, fixedParent, followName, draftKey, prefill, onCancel, onCreate } = props
+  // DSH-19：挂载即恢复该作用域的标题/描述草稿（弹窗每次打开都是全新挂载，懒初始化恰好读一次）；
+  // AIDO 对话「变成任务」时 App 传 prefill，优先于草稿
+  const [title, setTitle] = useState(() => prefill?.title ?? loadDraft(`${draftKey}title`))
+  const [desc, setDesc] = useState(() => prefill?.desc ?? loadDraft(`${draftKey}desc`))
   const [pri, setPri] = useState('medium')
   const [st, setSt] = useState('backlog')
   const [catId, setCatId] = useState('')
@@ -63,6 +73,11 @@ export function TModal(props: {
         catId, catNew: catNew.trim(), preId,
         parentId: fixedParent !== null ? fixedParent.id : parentId,
       }))
+      .then(() => {
+        // DSH-19：创建成功 → 清除草稿；失败保持打开，草稿留着便于重试
+        clearDraft(`${draftKey}title`)
+        clearDraft(`${draftKey}desc`)
+      })
       .catch((e: unknown) => { setBusy(false); setError(errorMessage(e)) })
   }
 
@@ -122,7 +137,7 @@ export function TModal(props: {
             autoFocus
             maxLength={200}
             placeholder="任务标题（必填）"
-            onChange={(e) => { clearError(); setTitle(e.target.value) }}
+            onChange={(e) => { clearError(); setTitle(e.target.value); saveDraft(`${draftKey}title`, e.target.value) }}
             onKeyDown={keySubmit}
           />
         </label>
@@ -130,7 +145,8 @@ export function TModal(props: {
           <span className="tb-flabel">描述（自动派工 Worker 会照此执行，支持 Markdown）</span>
           <MdEditor
             value={desc}
-            onChange={(v) => { clearError(); setDesc(v) }}
+            onChange={(v) => { clearError(); setDesc(v); saveDraft(`${draftKey}desc`, v) }}
+            clearable
             rows={5}
             maxLength={20000}
             placeholder="目标、背景、验收标准…（可留空，支持 Markdown）"
