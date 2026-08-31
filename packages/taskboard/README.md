@@ -43,25 +43,49 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
   （数量 + 最近一条标题），列头 ▸/▾ 或点摘要手动展开/收起，浮层存续期间记忆手动选择
 - **Esc 分层退出**（DSH-12）：一次按键只退一层，从最上层开始——Markdown 查看/编辑器全屏与
   任务弹窗在捕获阶段各自独占 Esc 优先关自己；落到面板层后：面板全屏 → 退出全屏 →
-  详情抽屉 → 关抽屉 → 关闭看板浮层（IME 组合中的 Esc 始终忽略）
+  详情列 → 关详情 → 关闭看板浮层（IME 组合中的 Esc 始终忽略）
 - **权威分离**：模型只能 claim/comment/submit_review/block/release_claim + 起草 backlog 任务（draft/draft_update，DSH-20）；approve / accept / return / unblock / cancel / reopen / 编辑 / 删除仅人类在看板可操作
-- **看板面板全屏**（DSH-8）：头部 ⛶ 一键铺满视口/还原，全屏时详情抽屉自动加宽，抽屉亦可一键加宽到整幅面板
-- **AIDO 规划助手（聊天面板）**：头部「○ 对话」在看板右栏展开聊天面板——每个项目一个常驻的真实 Agent 会话
-  （`aido-chat-*`，cwd = 项目路径，钉住 Host 当前模型选择）。**定位是规划助手（DSH-20）**：只研究和规划任务，
-  不执行工作——执行由自动派工 Worker 完成；
-  host 订阅 `session/event` 折叠成紧凑 feed，client 1.2s 增量轮询；
+- **看板面板全屏**（DSH-8）：头部 ⛶ 一键铺满视口/还原；全屏与窗口态布局一致（流内列布局，无详情加宽特例）
+- **左右布局 + 面板切换 + 拖拽调宽**（DSH-25）：左栏（`.tb-left`，宽 320–720 默认 460，右缘竖向分隔条）
+  = **分类 / 规划助手二选一面板**，顶部「分类 | 助手」切换行占原分类标题位置（返工反馈：上下堆叠太占空间；
+  切换行取代分类自带标题行，ChatPanel 内 ✕ 收起助手即切回分类）；右栏（`.tb-right`）只剩任务详情
+  （流内列，宽 320–720 默认 460，左缘竖向分隔条），DSH-22 的 z 轴层叠特例已删；
+  分隔条（`components/Splitter.tsx`，原生 pointer events + setPointerCapture + window 兜底监听）
+  拖拽按「按下点绝对位移」换算——事件丢失/重复不漂移、反向拖动立即贴合指针（左栏向右拖=加宽、
+  右栏向左拖=加宽）；双击重置默认、拖拽中 `user-select:none` 防选中文本；
+  宽度记忆 localStorage（左栏 `tb:width:left`、详情列沿用 DSH-22 的 `tb:width:right`，风格同
+  draft.ts，读写失败静默降级），重开看板/刷新后恢复
+- **工作空间选择记忆**（DSH-24）：头部工作区下拉的选择落 localStorage（`tb:proj:last`，风格同
+  `tb:width:right`，读写失败静默降级），刷新浏览器/重开看板后自动恢复上次选中的工作空间；
+  记忆 id 不在快照项目列表（store 重置等）时回落第一个项目，并把存储值同步修正为回落 id（不留僵尸值）
+- **AIDO 规划助手（聊天面板）**：左栏顶部「助手」tab 展开聊天面板（DSH-25 返工：与分类二选一切换）——每个项目维护一个**规划会话列表**
+  （DSH-20 验收反馈：可新建 AI 助手会话、切换/查看历史会话）。会话（ChatMeta）归插件所有并随 feed 落盘
+  （`.dsh/taskboard-chat.json` v3，每项目上限 30 个；旧「按项目单会话」格式自动迁移为「历史会话」）；
+  每个元会话背后挂一个真实 Agent 会话（cwd = 项目路径，钉住 Host 当前模型选择），**同一项目同时至多一个
+  活 Agent**——新建/切换归档旧的（dispose Agent、feed 保留可回看），往归档会话发消息自动复活
+  （新 Agent 实例、同一 feed 续写）；面板头部：会话下拉（`会话 N · 进行中` 标记）+「＋ 新建」。
+  **定位是规划助手（DSH-20）**：只研究和规划任务，不执行工作——执行由自动派工 Worker 完成；
+  host 订阅 `session/event` 折叠成紧凑 feed（按元会话分键，DSH 会话 id → 元会话 id 路由），
+  client 1.2s 增量轮询当前查看的会话；
   **交互与视觉完全对齐 DSH 原生对话**（类名/样式实测自运行页面）：助手消息无气泡平文（Markdown 渲染）、
   人类消息右对齐 22px 圆角气泡（`--dsw-specific-bubble`）、24px 工具行（图标 + 二级色工具名）、
   composer 22px 圆角卡片（`input-major` 底 + lv2 阴影）+ 底部工具行（「变成任务」/ 34px 圆形发送键，
   忙时切白色方块停止键）+ 统计 caption；
   「变成任务」一键把最后一条助手回复预填进当前项目的新建任务弹窗（prefill 优先于 DSH-19 草稿，字段仍可编辑），
-  会话挂进对应工作区分组、按项目命名标题，插件停止时统一 dispose（→ `src/chat.ts`、RPC `chat.status/send/poll/cancel`）
+  会话挂进对应工作区分组、按项目命名标题，插件停止时统一 dispose（→ `src/chat.ts`、RPC `chat.status/new/send/poll/cancel`）
 - **规划助手组合与起草工具（DSH-20 反馈返工）**：
   - **系统提示修正**：此前对话直接挂项目执行模式预设（standard 等编码 Worker 预设），系统提示是
     「你是编码 Agent」、工具是全套执行工具——助手试图动手干活、触发一堆审批弹窗。现在 `agents.create`
     的 setup 窗口内由 `planner.composePlanner` 组合规划助手：注册同名 `deployment:persona` 段且
     `complete: true`（作用域最近者胜，官方 dsh-subagent 同款 shadow 手法），整个系统提示就是规划师人设；
     预设仍挂载但只作「研究工具载体」（read/glob/grep/web_search…）
+  - **AIDO 数据定位注入（验收反馈两轮返工：先补注入，再改轻量）**：setup 注册 `aido:board` 运行时
+    上下文（`systemPrompt.context`，text 为函数、**每次模型步重算**；complete persona 只压制
+    sections、不压制 contexts——dsh-system-prompt assemble 源码核实）。**注入的是定位指针而非数据
+    本体**：绑定项目（project_id/路径）、全部项目清单、分类（category_id）、任务统计一行计数——
+    此前助手既不知道绑定项目的 project_id（`taskboard_list` 必填参数）也没有项目发现工具；
+    **任务明细不注入**，由助手经 `taskboard_list` / `taskboard_get` 接口按需查询，看板再大也不
+    撑爆上下文；统计计数随 live store 每步刷新
   - **执行工具围栏**：setup 内逐名 `tools.restrict({ deny })` 屏蔽执行类工具（bash/pwsh/write/edit/
     str_replace_editor、subagent/workflow/ralph、jobs、skill/todo/goal、ask_user_question 弹窗提问、
     taskboard_claim/comment/submit_review/block/release_claim）——restrict 对本部署不存在的工具名抛错，
@@ -207,7 +231,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 | `md.tsx` | 零依赖 Markdown 解析器（JSX 元素输出、转义安全；DSH-8） |
 | `toast.ts` | 轻量 toast（DSH-10：body 级单例容器 + 自动消失，会话已删除提示） |
 | `react-dom.d.ts` | react-dom 最小 ambient 类型（模块表 seed，仓库无 @types/react-dom） |
-| `components/` | 装配层：`EntryBtn`（侧栏入口）`App`（看板编排）`BoardColumn`（列+折叠）`TaskCard`（卡片+角标）`CategorySidebar`（分类栏）`TaskDetail`（详情抽屉）`Sel` `CatInput` `CmtBox` `TModal` `EModal` `SModal`（会话回放查看器，DSH-15）`MdView` `MdEditor` `Portal`（body 级 portal） |
+| `components/` | 装配层：`EntryBtn`（侧栏入口）`App`（看板编排）`BoardColumn`（列+折叠）`TaskCard`（卡片+角标）`CategorySidebar`（分类栏）`TaskDetail`（详情列）`ChatPanel`（规划助手）`Splitter`（拖拽分隔条，DSH-22）`Sel` `CatInput` `CmtBox` `TModal` `EModal` `SModal`（会话回放查看器，DSH-15）`MdView` `MdEditor` `Portal`（body 级 portal） |
 
 - RPC：同源 `fetch POST /taskboard-rpc`（webServer 前缀路由；回环 + 同源 Origin 双栅栏，1MB 上限）
 - 持久化：fs 服务落盘 `.dsh/taskboard-dynamic.json`（继承自动态插件版的全部数据）
@@ -228,6 +252,6 @@ dsh plugin --profile web add ./packages/taskboard   # 安装进 web profile
 ```sh
 cd packages/taskboard/test
 npm install --no-audit --no-fund   # 一次性：react / react-dom / jsdom（仅测试用，不入主依赖）
-node memtest.client.cjs            # 89 项：真实 client 产物 + RPC mock（jsdom 进程内渲染，含 DSH-19 草稿与 DSH-20 对话面板）
-node memtest.host.cjs              # 118 项：RPC 安全栅栏 + 任务域 CAS + agent 操作 + 任务关联/依赖序 + 会话查看层 + 对话事件契约/官方工具展示/落盘 + 打回返工续聊调度（DSH-14/15/20/21）
+node memtest.client.cjs            # 158 项：真实 client 产物 + RPC mock（jsdom 进程内渲染，含 DSH-19 草稿、DSH-20 对话面板、DSH-25 左右布局/分类助手二选一 tab 切换/双栏拖拽调宽记忆）
+node memtest.host.cjs              # 147 项：RPC 安全栅栏 + 任务域 CAS + agent 操作 + 任务关联/依赖序 + 会话查看层 + 对话事件契约/官方工具展示/落盘 + 打回返工续聊调度（DSH-14/15/20/21）
 ```

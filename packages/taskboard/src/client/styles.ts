@@ -25,8 +25,9 @@ export function injectTaskboardStyles(): void {
   // 夹在 25 与 30 之间 = 完全浮在 better-sidebar 上面、不挡 cordis 审批。
   // 六轮反馈：z-index 只决定「画在谁上面」，点击拦截交给 pointer-events——
   // tb-backdrop(pe:none) 不吃页面任何点击，只有 tb-panel(pe:auto) 可交互。
-  // 弹窗内部相对层级（.tb-modal 20、.tb-detail 10、下拉 9400/9500 等）不变——它们都被
+  // 弹窗内部相对层级（.tb-modal 20、下拉 9400/9500 等）不变——它们都被
   // 困在各自的 portal 根（tb-backdrop 等）stacking context 内，值只用于内部排序。
+  // （DSH-22：详情改流内列后不再带 z-index，浮层排序里已无 .tb-detail 一项。）
   insertStyle([
     '[data-slot="sidebar.footer.action"]{display:flex!important;width:100%;flex-wrap:wrap;align-items:stretch;justify-content:stretch;row-gap:4px;}',
     '.tb-entry-btn{flex:1 1 auto;width:100%;height:42px;padding:0 10px 0 8px;display:flex;align-items:center;justify-content:flex-start;gap:8px;border:none;border-radius:12px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:14px;transition:background .12s,color .12s;}',
@@ -61,7 +62,7 @@ export function injectTaskboardStyles(): void {
     '.tb-dd-o.sel{color:var(--dsw-alias-label-primary);}',
     '.tb-layout{display:flex;flex:1;min-height:0;}',
     '.tb-side{flex:0 0 200px;width:200px;border-right:1px solid var(--dsw-alias-border-l1);padding:10px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px;}',
-    '.tb-side-h{display:flex;align-items:center;justify-content:space-between;padding:2px 6px 8px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.04em;}',
+    // DSH-25 返工：.tb-side-h 标题行已删——左栏顶部「分类 | 助手」切换行（.tb-left-tabs）取代其位置
     '.tb-cati{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;font-size:13px;color:var(--dsw-alias-label-secondary);cursor:pointer;}',
     '.tb-cati:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
     '.tb-cati.sel{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);font-weight:500;}',
@@ -97,22 +98,47 @@ export function injectTaskboardStyles(): void {
     '.tb-cp.ir{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:var(--dsw-alias-state-warn-primary);}',
     '.tb-cp.bl{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary);}',
     '.tb-cp.dn{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);color:var(--dsw-alias-state-success-primary);}',
-    '.tb-detail{position:absolute;top:0;right:0;bottom:0;width:min(460px,92%);background:var(--dsw-alias-bg-layer-1);border-left:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;z-index:10;}',
-    '.tb-dh{padding:12px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+    // DSH-25：对话移入左栏后右栏只剩详情——详情回归流内列（flex 铺满 .tb-right），不再 absolute 层叠
+    '.tb-detail{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;}',
+    // DSH-23：固定头紧凑化（padding 12/16→10/12），滚动区由此下移给操作条让位
+    '.tb-dh{padding:10px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
     '.tb-db{flex:1;overflow:auto;padding:12px 16px;}',
     '.tb-tb{display:flex;align-items:flex-start;gap:8px;margin:4px 0 8px;}',
     '.tb-tb strong{font-size:14px;flex:1;}',
     '.tb-x{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:none;border-radius:8px;color:var(--dsw-alias-label-tertiary);cursor:pointer;font-size:14px;}',
     '.tb-x:hover{background:var(--dsw-alias-interactive-bg-hover);}',
-    '.tb-ml{font-size:11px;color:var(--dsw-alias-label-dimmed);margin-top:6px;}',
-    '.tb-dcat{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--dsw-alias-label-tertiary);}',
+    // DSH-23：时间行与编号同行（.tb-dtop 两端对齐）；时间文本超长时省略号收缩，窄列不把编号挤出视野
+    '.tb-dtop{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0;}',
+    '.tb-dtop .tb-key{flex:none;}',
+    '.tb-ml{font-size:11px;color:var(--dsw-alias-label-dimmed);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    // DSH-23 二次返工：字段区 = 固定两列 grid（行 A 分类+主任务、行 B 模式+会话），列起点天然对齐。
+    // 为什么不用 flex-wrap + flex-basis:50%：wrap 按「基准尺寸」贪心放置且先于收缩——两项 50%+50%
+    // 加列间距必然超行宽，第二项直接换行再被 grow 拉满（视觉一行一个，正是验收打回的根因）；
+    // grid 两列是确定性并排，minmax(0,1fr) 让列内省略号收缩、320px 窄列不破版。
+    '.tb-drow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 16px;margin-top:6px;min-width:0;}',
+    '.tb-dcat{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;color:var(--dsw-alias-label-tertiary);}',
+    // 仅会话独占行 B（无预设）时显式归位第二列，与主任务同列对齐；两字段俱全时自动放置即已正确
+    '.tb-drow .tb-dsess{grid-column:2;}',
+    // 下拉触发文本超长省略号（主任务选项含「编号 标题」，460px 默认宽也可能放不下）
+    '.tb-dcat .tb-dd{flex:1;min-width:0;}',
+    '.tb-dcat .tb-dd-t{flex:1;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;}',
+    // 会话格：状态 chip 不收缩（返工4 起格内只有「查看会话」按钮 + 运行状态，id 已移除）
+    '.tb-dcat .tb-cp{flex:none;}',
     '.tb-desc{white-space:pre-wrap;font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2);border-radius:8px;padding:10px;}',
+    // DSH-23：操作按钮紧凑化（32→28 高、14→12 水平 padding）
     '.tb-act{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;}',
-    '.tb-act button{border:1px solid var(--dsw-alias-border-l1);border-radius:999px;height:32px;padding:0 14px;font:inherit;font-size:13px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-primary);}',
+    '.tb-act button{border:1px solid var(--dsw-alias-border-l1);border-radius:999px;height:28px;padding:0 12px;font:inherit;font-size:13px;cursor:pointer;background:transparent;color:var(--dsw-alias-label-primary);}',
     '.tb-act button:hover{background:var(--dsw-alias-interactive-bg-hover);}',
     '.tb-act button.pri{background:var(--dsw-alias-button-contrast-fill,var(--dsw-alias-label-primary));border-color:transparent;color:var(--dsw-alias-bg-base);}',
     '.tb-act button.dng{color:var(--dsw-alias-state-error-primary);}',
     '.tb-sec{font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px;}',
+    // DSH-23：滚动区首个小节（关联任务）不额外留白，补回操作条移走后的顶部密度
+    '.tb-db .tb-sec:first-child{margin-top:0;}',
+    // DSH-23：固定操作条（.tb-dh 内、.tb-db 之前常驻）——人工权威操作与任务管理两组，
+    // 细分隔线与字段区分界、竖线分组；flex-wrap 允许窄列换行，按钮不随描述/评论滚动
+    '.tb-dops{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1);}',
+    '.tb-dops .tb-act{margin:0;gap:6px;}',
+    '.tb-dops-sep{flex:none;width:1px;height:18px;background:var(--dsw-alias-border-l1);}',
     '.tb-cm{border-left:2px solid var(--dsw-alias-border-l2);padding:2px 10px;margin:8px 0;font-size:12px;}',
     '.tb-cm .mt{color:var(--dsw-alias-label-tertiary);font-size:11px;margin-bottom:2px;}',
     '.tb-cm .bd{white-space:pre-wrap;line-height:1.45;}',
@@ -144,10 +170,28 @@ export function injectTaskboardStyles(): void {
     '.tb-form-hint{font-size:12px;color:var(--dsw-alias-state-warn-primary);margin-right:auto;align-self:center;}',
     '.tb-form-err{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:1.5;border-radius:8px;padding:8px 10px;white-space:pre-wrap;word-break:break-all;}',
     '.tb-empty{color:var(--dsw-alias-label-tertiary);font-size:13px;padding:32px;text-align:center;}',
-    // ─── DSH-8：面板全屏 / 抽屉加宽 ───
+    // ─── DSH-8：面板全屏（DSH-22 起详情/对话为流内列拖拽调宽，加宽特例 .tb-dwide 已删）───
     '.tb-panel.tb-full{width:100vw;height:100vh;max-width:100vw;max-height:100vh;border-radius:0;border:none;}',
-    '.tb-panel.tb-full .tb-detail{width:min(760px,60%);}',
-    '.tb-detail.tb-dwide,.tb-panel.tb-full .tb-detail.tb-dwide{width:100%;}',
+    // ─── DSH-25 返工：左右布局——左栏（「分类 | 助手」二选一面板切换，右缘拖拽调宽）+ 右栏（仅详情列）───
+    // 左栏宽 320–720 由 App.tsx 拖拽控制（记忆 tb:width:left）；内部纵向 flex：
+    // 顶部切换行 + 单一面板（分类或助手互斥渲染，吃掉切换行以下全部高度）。
+    // 不设 overflow:hidden——分隔条钉在右缘并外扩 3px 骑跨边框线，裁切会吃掉拖拽热区。
+    '.tb-left{flex:0 0 auto;position:relative;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--dsw-alias-border-l1);}',
+    // 切换行占原分类标题位置（返工反馈：上下堆叠太占空间，改二选一切换）；
+    // 视觉沿用分类小标题规格，选中项以「分类行选中」同款 9% 底色点亮
+    '.tb-left-tabs{display:flex;align-items:center;gap:2px;padding:8px 8px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+    '.tb-left-tab{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:6px;cursor:pointer;}',
+    '.tb-left-tab:hover{color:var(--dsw-alias-label-primary);}',
+    '.tb-left-tab.on{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);}',
+    '.tb-left-tab:disabled{opacity:.4;cursor:default;}',
+    // 面板在左栏内占满切换行以下全部高度；右边框由 .tb-left 统一承担
+    '.tb-left .tb-side{flex:1 1 auto;min-height:0;width:auto;border-right:none;}',
+    // 分隔条钉左栏右缘、外扩 3px 对中 6px 热区；绝对定位不占流内空间
+    '.tb-left>.tb-split{position:absolute;top:0;right:-3px;height:100%;}',
+    // 右栏（DSH-25 起只装详情，DSH-22 的 z 轴层叠特例已删）：display:flex 让详情 flex 铺满
+    '.tb-right{flex:0 0 auto;display:flex;min-width:0;overflow:hidden;border-left:1px solid var(--dsw-alias-border-l1);}',
+    '.tb-split{flex:none;width:6px;cursor:col-resize;background:transparent;transition:background .12s;}',
+    '.tb-split:hover,.tb-split.on{background:var(--dsw-alias-interactive-bg-hover);}',
     // ─── DSH-8：Markdown 渲染（tb-md）───
     '.tb-md{font-size:13px;line-height:1.6;white-space:normal;word-break:break-word;}',
     '.tb-md>*:first-child{margin-top:0;}',
@@ -223,8 +267,9 @@ export function injectTaskboardStyles(): void {
     '@media (max-width:760px){.tb-mde-full-b{flex-direction:column;}.tb-mde-full-pane+.tb-mde-full-pane{border-left:none;border-top:1px solid var(--dsw-alias-border-l1);}}',
     // 表单字段（label 的无副作用替代：MdEditor/Sel 等含按钮的复合控件不包 label，避免点击转发）
     '.tb-form .tb-field{font-size:12px;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;gap:6px;min-width:0;}',
-    // 评论框：只包一层边距（本体与创建/编辑任务的编辑器完全同构，无行内按钮）
-    '.tb-cmtwrap{margin-top:12px;}',
+    // 评论框（DSH-23 返工起固定在详情列底部）：.tb-db 的兄弟节点 + flex:none 钉底不随滚动，
+    // 顶部分隔线与固定头 .tb-dh 的 border-bottom 呼应；本体与创建/编辑任务的编辑器完全同构
+    '.tb-cmtwrap{flex:none;flex-shrink:0;padding:10px 12px 12px;border-top:1px solid var(--dsw-alias-border-l1);}',
     // ─── DSH-14：任务关联（双向链接）───
     // 抽屉「关联任务」区的可点击任务链接（Obsidian 式互跳）
     '.tb-link{background:transparent;border:none;padding:0;font:inherit;font-size:13px;color:var(--dsw-alias-state-business-primary);cursor:pointer;text-align:left;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
@@ -253,13 +298,22 @@ export function injectTaskboardStyles(): void {
     '.tb-toast-host{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:10080;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;}',
     '.tb-toast{max-width:min(420px,86vw);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);padding:9px 16px;font-size:13px;line-height:1.45;opacity:1;transition:opacity .2s ease,transform .2s ease;}',
     '.tb-toast.tb-toast-out{opacity:0;transform:translateY(-6px);}',
-    // ─── AIDO 对话（看板右栏，视觉规格对齐 DSH 原生对话，token 实测自运行页面）───
-    '.tbcc{flex:0 0 400px;min-width:0;border-left:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);}',
+    // ─── AIDO 对话（看板左栏·与分类二选一面板，视觉规格对齐 DSH 原生对话，token 实测自运行页面）───
+    // DSH-25：对话为左栏流内列（flex:1 占切换行以下全部高度），不再是右栏顶层（DSH-22 的 z 轴层叠已删）。
+    // 不透明底色必须有——透明会透出下层内容（DSH-22 验收打回的真实缺陷，挪到左栏后同理保留）；
+    // flex 纵向布局撑起 滚动区(flex:1)/composer 结构不变。
+    '.tbcc{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);}',
     '.tbcc-head{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
     '.tbcc-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-caption);}',
     '.tbcc-dot.busy{background:var(--dsw-alias-state-warn-primary);animation:tbcc-pulse 1s ease-in-out infinite alternate;}',
     '@keyframes tbcc-pulse{from{opacity:.35}to{opacity:1}}',
     '.tbcc-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600;}',
+    // 会话列表（DSH-20）：历史会话下拉 + 新建按钮（head 内右置；title 不再独占 flex:1）
+    '.tbcc-head .tbcc-title{flex:0 1 auto;}',
+    '.tbcc-spacer{flex:1;}',
+    '.tbcc-sessSel{max-width:120px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}',
+    '.tbcc-sessNew{flex:none;width:26px;height:26px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1;cursor:pointer;}',
+    '.tbcc-sessNew:hover{color:var(--dsw-alias-label-primary);}',
     '.tbcc-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px;}',
     '.tbcc-scroll::-webkit-scrollbar{width:6px;}',
     '.tbcc-scroll::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent);}',

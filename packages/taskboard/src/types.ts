@@ -157,6 +157,8 @@ export const CHAT_STORE_PATH = '.dsh/taskboard-chat.json'
 export const CHAT_SAVE_INTERVAL_MS = 1000
 /** 工具 call↔result 配对缓存上限（官方 presentResult 需要回查 call 参数） */
 export const CHAT_RECENT_CALLS_CAP = 256
+/** 每项目保留的规划会话数上限（超出时最旧的不再落盘；DSH-20 会话列表） */
+export const CHAT_SESSIONS_MAX_PER_PROJECT = 30
 /** Worker 执行模式兜底 id（agentPresets 中的 standard） */
 export const WORKER_PRESET = 'standard'
 /** 人类专属权威状态迁移表（approve/accept/return/unblock/cancel/reopen；模型工具刻意不提供） */

@@ -11,7 +11,15 @@
 // 2. 工具围栏：基础预设仍挂载（它提供 read/glob/grep/web_search 等研究工具），但逐个
 //    tools.restrict({ deny }) 屏蔽执行类工具（bash/write/edit/派工/弹窗提问…）——restrict
 //    对本部署不存在的工具名会抛错，这里按名逐个尝试、未知名字静默跳过，跨部署软降级不炸会话。
+// 3. AIDO 数据定位注入（DSH-20 验收反馈两轮：助手感知不到看板数据 → 注入；「不能把所有数据
+//    注入进去」→ 只注入轻量定位指针，明细走接口）。`aido:board` 运行时上下文
+//    （systemPrompt.context，text 是函数、每次模型步重算）只带：绑定项目（project_id/路径/
+//    分类）、全部项目清单、任务统计一行——助手凭它就能正确调用 taskboard_list / taskboard_get
+//    **按需查询**任务明细（接口能力），complete persona 只压制 sections、不压制 contexts
+//    （dsh-system-prompt assemble 源码核实）。
 import { messageOf } from './validate'
+import { STATUSES } from './types'
+import type { TaskStore } from './types'
 
 /** agents.create setup 窗口的 agentCtx 最小类型面（Cordis 作用域上下文；服务一律经 get 读取） */
 export interface PlannerAgentCtx {
@@ -19,9 +27,11 @@ export interface PlannerAgentCtx {
   on(event: string, fn: (...args: never[]) => unknown): void
 }
 
-/** systemPrompt 服务的最小写入面（section 注册） */
+/** systemPrompt 服务的最小写入面（section 注册 + context 注册） */
 interface SystemPromptFace {
   section?(definition: { name: string; order: number; text: string; complete?: boolean }): unknown
+  /** 运行时上下文：text 为函数时每次模型步重算（实时注入的官方通道） */
+  context?(entry: { name: string; order: number; text: string | ((ctx: unknown) => string) }): unknown
 }
 
 /** tools 服务的最小写入面（restrict 只对本 agent 作用域生效） */
@@ -31,6 +41,8 @@ interface ToolsRestrictFace {
 
 /** 人设段名：与 dsh-persona / dsh-system-prompt 的官方 persona 段同名，作用域 shadow 生效的前提 */
 export const PLANNER_SECTION_NAME = 'deployment:persona'
+/** 看板实时注入的上下文名（运行时 context；complete persona 不压制 contexts） */
+export const PLANNER_BOARD_CONTEXT_NAME = 'aido:board'
 
 /**
  * 规划助手要屏蔽的执行类工具候选清单（本部署实测存在与否不齐没关系：
@@ -65,6 +77,8 @@ export function plannerPrompt(cwd: string): string {
     '- 用 read / glob / grep 阅读工作区代码与文档；用 web_search / web_fetch 查外部资料。',
     '- 用 taskboard_list / taskboard_get 了解看板现状，规划前先看，避免与既有任务重复。',
     '- 用 taskboard_draft 起草任务（直接进 backlog 等人类审批）；用 taskboard_draft_update 修改仍在 backlog 的草稿。',
+    '- AIDO 看板只注入定位信息（绑定项目、全部项目、分类、任务统计计数）；任务明细不注入，用 taskboard_list / taskboard_get 按需查询，'
+      + 'project_id 一律用注入数据里给出的精确 id，不要向人类索要这些 id。',
     '',
     '硬性边界（系统已强制，不要尝试绕过）：',
     '- 你不能执行任务：写文件、跑命令、派工、认领任务、子代理、弹窗提问等执行类工具均已禁用。',
@@ -79,24 +93,63 @@ export function plannerPrompt(cwd: string): string {
   ].join('\n')
 }
 
+// ---- AIDO 看板定位注入（aido:board 运行时上下文的渲染函数）----
+// 设计约定（验收反馈）：注入的是「定位指针」而不是数据本体——只带项目/分类/统计等路由信息，
+// 任务明细一律由助手经 taskboard_list / taskboard_get 接口按需拉取，避免看板膨胀撑爆上下文。
+
+/**
+ * 渲染 AIDO 看板定位信息（纯函数，便于测试）。
+ * 在 chat.ts 以 `() => renderBoardContext(...)` 闭包注册进 systemPrompt.context，每次模型步
+ * 重新执行——项目/分类/统计始终新鲜；任务明细不在此展开，由接口按需查询。
+ */
+export function renderBoardContext(args: { store: TaskStore; projectId: string }): string {
+  const { store, projectId } = args
+  const projects = Array.isArray(store.projects) ? store.projects : []
+  const tasks = Array.isArray(store.tasks) ? store.tasks : []
+  const lines: string[] = []
+  lines.push('以下是 AIDO 看板的定位信息（轻量注入，每个对话步更新；任务明细不注入，需要时用 taskboard_list / taskboard_get 按需查询）。taskboard_* 工具的 project_id/task_id 一律用这里给出的精确 id；对 backlog 草稿可用 taskboard_draft_update 修改（注意 version），审批（approve）由人类操作。')
+  const allProjects = projects.map((p) => `${p.name}=project_id:${p.id}`)
+  if (allProjects.length > 0) lines.push(`全部项目: ${allProjects.join('；')}`)
+  const project = projects.find((p) => p.id === projectId)
+  if (project === undefined) {
+    lines.push(`绑定项目: 当前绑定的项目（${projectId}）已不存在，请提醒人类在看板重新选择项目后再规划。`)
+    return lines.join('\n')
+  }
+  lines.push(`绑定项目: ${project.name}（project_id=${project.id}，路径=${project.path}）——taskboard_list 查本项目任务就用这个 project_id`)
+  const cats = (project.categories ?? []).map((c) => `${c.name}=category_id:${c.id}`)
+  if (cats.length > 0) lines.push(`本项目分类: ${cats.join('；')}`)
+  const mine = tasks.filter((t) => t.projectId === project.id)
+  const stat = STATUSES.map((s) => `${s}=${mine.filter((t) => t.status === s).length}`).join(' ')
+  lines.push(`任务统计: ${stat}（共 ${mine.length} 个；仅计数，明细用 taskboard_list 按需查询）`)
+  return lines.join('\n')
+}
+
 /** composePlanner 的结果（测试与日志用） */
 export interface PlannerComposeResult {
   /** 完整人设段是否注册成功（false = systemPrompt 服务缺失/注册失败，退化为预设原提示） */
   persona: boolean
   /** 实际屏蔽成功的工具名（restrict 对未知名字抛错并跳过） */
   denied: string[]
+  /** 看板实时注入是否注册成功（false = 未提供 board 或 context 注册失败） */
+  board: boolean
 }
 
 /**
  * 在 agents.create 的 setup 窗口内把一个已挂载预设的 agent 组合成规划助手：
- * 注册 complete 规划师人设（压制预设编码提示）+ 逐名屏蔽执行类工具。
+ * 注册 complete 规划师人设（压制预设编码提示）+ 逐名屏蔽执行类工具 + 看板实时注入。
  * 一切依赖缺失/抛错都只记日志软降级，绝不炸会话创建。
  */
 export function composePlanner(
   agentCtx: PlannerAgentCtx,
-  opts: { cwd: string; log: (m: string) => void; logErr: (m: string) => void },
+  opts: {
+    cwd: string
+    log: (m: string) => void
+    logErr: (m: string) => void
+    /** 看板实时摘要渲染函数（每个模型步重算）；缺省 = 不注入 */
+    board?: () => string
+  },
 ): PlannerComposeResult {
-  const result: PlannerComposeResult = { persona: false, denied: [] }
+  const result: PlannerComposeResult = { persona: false, denied: [], board: false }
 
   // 1) 人设：同名 shadow（最近作用域胜）+ complete（整个系统提示只剩这一段）
   let systemPrompt: SystemPromptFace | undefined
@@ -131,6 +184,31 @@ export function composePlanner(
     opts.logErr('taskboard: tools service unavailable; planner tool fence not applied')
   }
 
-  opts.log(`taskboard: planner composed (persona=${result.persona}, denied=${result.denied.length} tools)`)
+  // 3) AIDO 看板实时注入：context 的 text 是函数，每次模型步重算（live 数据，非创建时快照）
+  if (opts.board !== undefined) {
+    if (systemPrompt !== undefined && systemPrompt !== null && typeof systemPrompt.context === 'function') {
+      try {
+        systemPrompt.context({
+          name: PLANNER_BOARD_CONTEXT_NAME,
+          order: 70,
+          text: () => {
+            try {
+              return opts.board!()
+            } catch (e) {
+              opts.logErr(`taskboard: board context render failed ${messageOf(e)}`)
+              return ''
+            }
+          },
+        })
+        result.board = true
+      } catch (e) {
+        opts.logErr(`taskboard: planner board context failed ${messageOf(e)}`)
+      }
+    } else {
+      opts.logErr('taskboard: systemPrompt.context unavailable; board injection not applied')
+    }
+  }
+
+  opts.log(`taskboard: planner composed (persona=${result.persona}, denied=${result.denied.length} tools, board=${result.board})`)
   return result
 }

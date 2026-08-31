@@ -669,11 +669,14 @@ async function rpc(method, args) {
       agents: { async create(opts) {
         created.push(opts)
         // setup 窗口 double：记录 systemPrompt.section 与 tools.restrict 的全部调用
-        const rec = { sections: [], denied: [], unknown: [] }
+        const rec = { sections: [], contexts: [], denied: [], unknown: [] }
         composed.push(rec)
         await opts.setup({
           get(key) {
-            if (key === 'systemPrompt') return { section(def) { rec.sections.push(def) } }
+            if (key === 'systemPrompt') return {
+              section(def) { rec.sections.push(def) },
+              context(def) { rec.contexts.push(def) },
+            }
             if (key === 'tools') {
               return { restrict(filter) {
                 if (filter.deny[0] === 'pwsh') throw new Error('tools.restrict() names unknown global tool "pwsh"') // 模拟本部署没有的工具
@@ -729,6 +732,16 @@ async function rpc(method, args) {
       composed[0].denied.includes('bash') && composed[0].denied.includes('write')
       && composed[0].denied.includes('ask_user_question') && composed[0].denied.includes('taskboard_claim')
       && !composed[0].denied.includes('pwsh') && !composed[0].denied.includes('taskboard_draft'))
+    // 验收反馈「无法感知 AIDO 数据」：看板实时注入接线 + 函数 text 读到活 store（注入后新建任务可见）
+    check('chat：aido:board 注入已接线且 text 渲染绑定项目',
+      composed[0].contexts.length === 1 && composed[0].contexts[0].name === 'aido:board'
+      && typeof composed[0].contexts[0].text === 'function'
+      && composed[0].contexts[0].text().includes('project_id=ws-1')
+      && composed[0].contexts[0].text().includes('测试项目'))
+    chatStore.tasks.push({ id: 'task-live', identifier: 'TK-1', projectId: 'ws-1', title: '注入后新建的任务', description: '', status: 'backlog', priority: 'medium', labels: [], categoryId: null, version: 1, claimedBy: null, reviewResult: '', createdAt: '', updatedAt: '', parentTaskId: null })
+    // 注入的是定位指针（统计计数），明细由接口按需查询——live 证明：push 后下一步计数即变
+    check('chat：看板变化即刻可见（live store，每步重算）', composed[0].contexts[0].text().includes('backlog=1'))
+    chatStore.tasks.length = 0
     const early = chat.poll({ projectId: 'ws-1', since: 0 })
     check('chat：就绪通知是规划助手定位（只研究不执行）', early.items.some((i) => i.kind === 'notice' && i.text.includes('规划助手') && i.text.includes('只研究不执行')))
     await chat.send({ projectId: 'ws-1', text: '第二条' })
@@ -832,18 +845,124 @@ async function rpc(method, args) {
     chatA.disposeAll(); chatB.disposeAll(); chatC.disposeAll(); chatD.disposeAll()
   }
 
-  // ---- DSH-20：规划助手组合（planner.ts）——人设 shadow/complete + 工具围栏软降级 ----
+  // ---- DSH-20 会话列表：新建（归档旧 Agent）/ 切换回看 / 复活 / 默认查看 ----
   {
-    const { composePlanner, plannerPrompt, PLANNER_DENIED_TOOLS, PLANNER_SECTION_NAME } = require(OUT.planner)
+    const { createChatAdvisor } = require(OUT.chat)
+    const listeners = {}
+    const created = []
+    const disposedDsh = []
+    const g = {
+      get: () => undefined,
+      agents: { async create(opts) {
+        created.push(opts)
+        return { dispose() { disposedDsh.push(opts.sessionId) }, agent: { session: {}, followup() {}, cancel() {} } }
+      } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+      agentPresets: { async mount() {} },
+      sessionTitle: { rename() {} },
+      tools: { get: () => undefined },
+      on(event, fn) { listeners[event] = fn; return () => {} },
+      effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+    }
+    const listStore = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+    const chat = createChatAdvisor({
+      g, log: () => {}, logErr: () => {}, store: listStore,
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    let st = chat.status({ projectId: 'ws-1' })
+    check('sessions：无会话时列表为空、默认查看为 null', st.sessions.length === 0 && st.sessionId === null && st.ready === false)
+    await chat.send({ projectId: 'ws-1', text: '第一段' })
+    const dsh1 = created[0].sessionId
+    listeners['session/event']({ id: dsh1 }, { type: 'user/message', data: { content: [{ type: 'text', text: '第一段' }] } })
+    listeners['session/event']({ id: dsh1 }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '答一' }] } } })
+    st = chat.status({ projectId: 'ws-1' })
+    check('sessions：首条消息懒创建「会话 1」并在列表中标记进行中', st.sessions.length === 1
+      && st.sessions[0].title === '会话 1' && st.sessions[0].live === true && st.sessionId === st.sessions[0].id)
+    const s1 = st.sessionId
+    // 新建：归档旧活 Agent（dispose），feed 保留可回看
+    const r2 = await chat.new({ projectId: 'ws-1' })
+    const s2 = r2.sessionId
+    check('sessions：chat.new 创建新会话并归档旧 Agent（dispose 一次）', typeof s2 === 'string' && s2 !== s1 && disposedDsh.length === 1 && disposedDsh[0] === dsh1)
+    st = chat.status({ projectId: 'ws-1' })
+    check('sessions：列表两行，默认查看切到新会话', st.sessions.length === 2
+      && st.sessions[0].title === '会话 1' && st.sessions[0].live === false
+      && st.sessions[1].title === '会话 2' && st.sessions[1].live === true && st.sessionId === s2)
+    const p1 = chat.poll({ projectId: 'ws-1', sessionId: s1, since: 0 })
+    check('sessions：归档会话 feed 按 sessionId 完整回看', p1.items.some((i) => i.kind === 'user' && i.text === '第一段')
+      && p1.items.some((i) => i.kind === 'assistant' && i.text === '答一'))
+    const p2 = chat.poll({ projectId: 'ws-1', sessionId: s2, since: 0 })
+    check('sessions：新会话是独立 feed（只有就绪通知）', p2.items.length === 1 && p2.items[0].kind === 'notice')
+    // 往归档会话发消息：自动复活（新 Agent 实例、同一元会话 feed 续写）
+    await chat.send({ projectId: 'ws-1', sessionId: s1, text: '回到旧会话' })
+    const dsh3 = created[2].sessionId
+    listeners['session/event']({ id: dsh3 }, { type: 'user/message', data: { content: [{ type: 'text', text: '回到旧会话' }] } })
+    check('sessions：向归档会话发送即复活（第 3 个 Agent，旧 s2 Agent 被归档）', created.length === 3 && disposedDsh.length === 2)
+    st = chat.status({ projectId: 'ws-1' })
+    check('sessions：复活后默认查看回到被复活的会话', st.sessionId === s1 && st.sessions.find((s) => s.id === s1).live === true)
+    const p1b = chat.poll({ projectId: 'ws-1', sessionId: s1, since: 0 })
+    check('sessions：复活会话 feed 续写（新消息进入同一 feed）', p1b.items.some((i) => i.kind === 'user' && i.text === '回到旧会话'))
+    chat.disposeAll()
+    check('sessions：disposeAll 回收全部活 Agent', disposedDsh.length === 3)
+  }
+
+  // ---- DSH-20 会话列表：旧版按项目单会话格式自动迁移为「历史会话」 ----
+  {
+    const { createChatAdvisor } = require(OUT.chat)
+    const files = new Map()
+    const fsDouble = {
+      async resolve(p) { return `mem://${p}` },
+      async readText(p) { if (!files.has(p)) throw new Error(`ENOENT: ${p}`); return files.get(p) },
+      async writeText(p, content) { files.set(p, content) },
+    }
+    files.set('mem://.dsh/taskboard-chat.json', JSON.stringify({
+      projects: { 'ws-1': { seq: 2, items: [
+        { seq: 1, kind: 'user', text: '旧问题' },
+        { seq: 2, kind: 'assistant', text: '旧回答' },
+      ] } },
+    }))
+    const g = {
+      get: (key) => (key === 'fs' ? fsDouble : undefined),
+      agents: { async create() { return { dispose() {}, agent: { session: {}, followup() {}, cancel() {} } } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+      agentPresets: { async mount() {} },
+      sessionTitle: { rename() {} },
+      tools: { get: () => undefined },
+      on() { return () => {} },
+      effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+    }
+    const migStore = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+    const chat = createChatAdvisor({
+      g, log: () => {}, logErr: () => {}, store: migStore,
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const st = chat.status({ projectId: 'ws-1' })
+    check('sessions：旧版格式迁移为「历史会话」并列于列表', st.sessions.length === 1 && st.sessions[0].title === '历史会话')
+    const p = chat.poll({ projectId: 'ws-1', since: 0 })
+    check('sessions：迁移会话 feed 完整可回放', p.items.length === 2 && p.items[0].text === '旧问题' && p.items[1].text === '旧回答')
+    chat.disposeAll()
+  }
+
+  // ---- DSH-20：规划助手组合（planner.ts）——人设 shadow/complete + 工具围栏软降级 + 看板实时注入 ----
+  {
+    const { composePlanner, plannerPrompt, PLANNER_DENIED_TOOLS, PLANNER_SECTION_NAME, PLANNER_BOARD_CONTEXT_NAME } = require(OUT.planner)
     const logErrs = []
     const logErr = (m) => { logErrs.push(m) }
-    // 1) 正常：注册 complete 人设 + 逐名 deny（未知名抛错即跳过）
+    // 1) 正常：注册 complete 人设 + 逐名 deny + aido:board 运行时上下文（text 为函数，每次模型步重算）
     {
       const sections = []
+      const contexts = []
       const denied = []
       const ctx = {
         get(key) {
-          if (key === 'systemPrompt') return { section(def) { sections.push(def) } }
+          if (key === 'systemPrompt') return {
+            section(def) { sections.push(def) },
+            context(def) { contexts.push(def) },
+          }
           if (key === 'tools') return { restrict(f) {
             if (f.deny[0] === 'nonexistent_tool') throw new Error('tools.restrict() names unknown global tool "nonexistent_tool"')
             denied.push(f.deny[0])
@@ -852,7 +971,8 @@ async function rpc(method, args) {
         },
         on() { return () => {} },
       }
-      const r = composePlanner(ctx, { cwd: '/tmp/proj', log: () => {}, logErr })
+      let boardReads = 0
+      const r = composePlanner(ctx, { cwd: '/tmp/proj', log: () => {}, logErr, board: () => `BOARD-DIGEST-${++boardReads}` })
       check('planner：complete 人设注册成功且提示含 cwd 与边界', r.persona === true
         && sections.length === 1 && sections[0].name === PLANNER_SECTION_NAME && sections[0].complete === true
         && plannerPrompt('/tmp/proj').includes('/tmp/proj') && plannerPrompt('/tmp/proj').includes('不能执行任务'))
@@ -864,26 +984,77 @@ async function rpc(method, args) {
         && !PLANNER_DENIED_TOOLS.includes('read') && !PLANNER_DENIED_TOOLS.includes('web_search'))
       check('planner：围栏不误伤研究/起草工具', PLANNER_DENIED_TOOLS.includes('edit') && PLANNER_DENIED_TOOLS.includes('str_replace_editor')
         && PLANNER_DENIED_TOOLS.includes('taskboard_submit_review') && PLANNER_DENIED_TOOLS.includes('taskboard_comment'))
+      // 验收反馈「无法感知 AIDO 数据」：看板实时注入（text 是函数 → 每次模型步重算，读到新鲜看板）
+      check('planner：aido:board 运行时上下文已注册（函数 text 每步重算）', r.board === true
+        && contexts.length === 1 && contexts[0].name === PLANNER_BOARD_CONTEXT_NAME && contexts[0].order === 70
+        && typeof contexts[0].text === 'function'
+        && contexts[0].text() === 'BOARD-DIGEST-1' && contexts[0].text() === 'BOARD-DIGEST-2')
     }
-    // 2) 降级：systemPrompt/tools 服务缺失 → 不抛错、记日志
+    // 1b) 不传 board：不注册上下文
     {
-      logErrs.length = 0
-      const r = composePlanner({ get: () => undefined, on() { return () => {} } }, { cwd: '/x', log: () => {}, logErr })
-      check('planner：服务缺失软降级（persona=false，无异常）', r.persona === false && r.denied.length === 0 && logErrs.length === 2)
-    }
-    // 3) 降级：section 注册抛错 → persona=false 但围栏照常
-    {
-      const denied = []
+      const contexts = []
       const r = composePlanner({
         get(key) {
-          if (key === 'systemPrompt') return { section() { throw new Error('boom') } }
-          if (key === 'tools') return { restrict(f) { denied.push(f.deny[0]) } }
+          if (key === 'systemPrompt') return { section() {}, context(def) { contexts.push(def) } }
+          if (key === 'tools') return { restrict() {} }
           return undefined
         },
         on() { return () => {} },
       }, { cwd: '/x', log: () => {}, logErr })
-      check('planner：人设注册失败不影响围栏', r.persona === false && denied.length === r.denied.length && denied.includes('bash'))
+      check('planner：未提供 board 时不注册注入上下文', r.board === false && contexts.length === 0)
     }
+    // 2) 降级：systemPrompt/tools 服务缺失 → 不抛错、记日志
+    {
+      logErrs.length = 0
+      const r = composePlanner({ get: () => undefined, on() { return () => {} } }, { cwd: '/x', log: () => {}, logErr, board: () => 'b' })
+      check('planner：服务缺失软降级（persona=false，无异常）', r.persona === false && r.denied.length === 0 && r.board === false && logErrs.length === 3)
+    }
+    // 3) 降级：section/context 注册抛错 → persona/board=false 但围栏照常
+    {
+      const denied = []
+      const r = composePlanner({
+        get(key) {
+          if (key === 'systemPrompt') return { section() { throw new Error('boom') }, context() { throw new Error('ctx boom') } }
+          if (key === 'tools') return { restrict(f) { denied.push(f.deny[0]) } }
+          return undefined
+        },
+        on() { return () => {} },
+      }, { cwd: '/x', log: () => {}, logErr, board: () => 'b' })
+      check('planner：人设/注入注册失败不影响围栏', r.persona === false && r.board === false && denied.length === r.denied.length && denied.includes('bash'))
+    }
+  }
+
+  // ---- DSH-20：看板实时摘要渲染（renderBoardContext）——注入精确 id，助手免猜 project_id ----
+  {
+    const { renderBoardContext } = require(OUT.planner)
+    const boardStore = {
+      projects: [
+        { id: 'ws-a', key: 'A', name: '项目A', path: '/tmp/a', categories: [{ id: 'cat-1', name: '规划' }], createdAt: '' },
+        { id: 'ws-b', key: 'B', name: '项目B', path: '/tmp/b', categories: [], createdAt: '' },
+      ],
+      tasks: [
+        { id: 'task-1', identifier: 'A-1', projectId: 'ws-a', title: '重构登录模块', description: '', status: 'backlog', priority: 'high', labels: [], categoryId: 'cat-1', version: 2, claimedBy: null, reviewResult: '', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T01:00:00.000Z', parentTaskId: null },
+        { id: 'task-2', identifier: 'A-2', projectId: 'ws-a', title: '迁移存储层', description: '', status: 'backlog', priority: 'medium', labels: [], categoryId: null, version: 1, claimedBy: null, reviewResult: '', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T02:00:00.000Z', parentTaskId: 'task-1' },
+        { id: 'task-3', identifier: 'A-3', projectId: 'ws-a', title: '已完成的旧任务', description: '', status: 'done', priority: 'low', labels: [], categoryId: null, version: 5, claimedBy: null, reviewResult: '', createdAt: '2026-08-29T00:00:00.000Z', updatedAt: '2026-08-29T00:00:00.000Z', parentTaskId: null },
+        { id: 'task-4', identifier: 'B-9', projectId: 'ws-b', title: '别的项目的任务', description: '', status: 'todo', priority: 'low', labels: [], categoryId: null, version: 1, claimedBy: null, reviewResult: '', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z', parentTaskId: null },
+      ],
+      comments: [
+        { id: 'c1', taskId: 'task-1', author: 'aido:planner', body: '由 AIDO 规划助手起草（backlog，等待人类审批后才会派工）。', system: true, at: '2026-08-30T01:00:00.000Z' },
+      ],
+      seq: {}, automation: {},
+    }
+    const text = renderBoardContext({ store: boardStore, projectId: 'ws-a' })
+    check('board：注入绑定项目/全部项目/分类（含精确 id 供工具调用）', text.includes('绑定项目: 项目A（project_id=ws-a，路径=/tmp/a）')
+      && text.includes('项目B=project_id:ws-b')
+      && text.includes('规划=category_id:cat-1')
+      && text.includes('一律用这里给出的精确 id'))
+    // 验收反馈「不能把所有数据注入进去」：任务明细/评论不进上下文，只留定位指针 + 接口指引
+    check('board：轻量注入——只带统计计数，任务明细/评论一律不展开', text.includes('backlog=2') && text.includes('done=1')
+      && text.includes('任务明细不注入') && text.includes('taskboard_list / taskboard_get 按需查询')
+      && !text.includes('[A-1]') && !text.includes('version=') && !text.includes('最近动态')
+      && !text.includes('aido:planner: 由') && !text.includes('已完成的旧任务'))
+    check('board：只统计本项目，其他项目任务不出现', !text.includes('B-9') && !text.includes('别的项目的任务'))
+    check('board：绑定项目不存在时给人类引导且不抛错', renderBoardContext({ store: boardStore, projectId: 'ws-gone' }).includes('已不存在'))
   }
 
   // ---- DSH-20：规划助手起草工具（taskboard_draft / taskboard_draft_update）----

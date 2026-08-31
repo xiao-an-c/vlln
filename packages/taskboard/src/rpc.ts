@@ -150,10 +150,15 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
       const sessionId = str(a.sessionId, 'sessionId', 80)
       return sessionView.transcript(sessionId)
     },
-    // ---- AIDO 对话（聊天面板）：项目绑定的人类 ↔ 助理会话 ----
+    // ---- AIDO 规划助手（聊天面板）：按项目维护会话列表（新建/切换/查看历史） ----
     'chat.status': (a) => {
       findProject(store, str(a.projectId, 'projectId', 64))
       return chat.status(a)
+    },
+    // 新建会话（归档旧活 Agent，feed 保留可回看）
+    'chat.new': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.new(a)
     },
     'chat.send': (a) => {
       findProject(store, str(a.projectId, 'projectId', 64))

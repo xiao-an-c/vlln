@@ -2,6 +2,8 @@
 // 「全部 / 未分类 / 各分类」行 + 新建 / 重命名（行内 CatInput）/ 删除（二次点击确认）。
 // 新建/重命名/删除的输入与确认都是本组件内部状态；RPC 经 props 回调到 App（成功后 bump）。
 // 悬停行露出 ✎ / ✕；两者互斥；点击行 = 选中过滤器并清掉删除确认。
+// DSH-25 返工：自带标题行（.tb-side-h）移除——左栏顶部「分类 | 助手」切换行（App 渲染）
+// 已占原分类标题位置，标题不再重复渲染；「＋ 新建分类」入口保留在列表底部行。
 import { useState } from 'react'
 import { CatInput } from './CatInput'
 
@@ -120,16 +122,6 @@ export function CategorySidebar(props: {
 
   return (
     <div className="tb-side">
-      <div className="tb-side-h">
-        <span>分类</span>
-        <button
-          className="tb-mini"
-          title="新建分类"
-          onClick={() => { setAdding(true); setRenamingId(null); setConfirmDeleteId(null) }}
-        >
-          ＋
-        </button>
-      </div>
       {row('', '全部', totalCount)}
       {row('none', '未分类', uncategorizedCount)}
       {categories.map((c) => row(c.id, c.name, counts[c.id] ?? 0))}

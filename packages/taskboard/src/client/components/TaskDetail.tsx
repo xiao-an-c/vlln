@@ -1,8 +1,12 @@
-// @vlln/dsh-plugin-taskboard 浏览器 half：详情抽屉（人类权威操作 / 编辑入口 / 删除 / 评论）。
+// @vlln/dsh-plugin-taskboard 浏览器 half：详情列（人类权威操作 / 编辑入口 / 删除 / 评论）。
+// DSH-22 返工起右栏为上下两层（上对话/下详情）：详情是右栏下层，宽度随共用容器、
+// 高度 flex:1 吸收对话层之外的剩余空间，调宽/调高走 Splitter 分隔条。
+// DSH-23：固定头压成约 6 行（字段区 2×2 网格：分类+主任务 / 模式+会话），人工权威操作与
+// 编辑/删除上移为 .tb-dh 内常驻操作条——滚动长描述/评论时验收按钮不再滚出视野。
 // 状态迁移按钮、分类/执行模式/主任务就地修改、删除（二次确认）、评论输入的 RPC 都在本组件内完成，
 // 成功后经 onChanged() 通知 App 刷新，失败经 onActionError() 上抛顶栏错误条。
 // 「编辑」只发出意图（onEdit）——编辑弹窗铺满整个面板（.tb-modal 定位在 .tb-panel 上），
-// 必须由 App 挂载，不能被困在抽屉的 stacking context 里。
+// 必须由 App 挂载，不能被困在详情列的 stacking context 里。
 // DSH-14：关联任务双向链接区——主任务/子任务点击互跳（onOpenTask），＋ 新建子任务（onAddSubtask）。
 // DSH-15：会话行显示 运行中/已结束；「查看会话」先问询 host——已结束会话刷新基线后经主界面
 // 打开，打不开（历史无 cwd 会话等）交 onReplay 由 App 挂内置回放查看器。
@@ -13,7 +17,7 @@ import { Sel } from './Sel'
 import { CmtBox } from './CmtBox'
 import { MdView } from './MdView'
 import { TaskChips } from './TaskCard'
-import { descendantIdsOf, formatDateTime, truncate } from '../util'
+import { descendantIdsOf, formatDateTime } from '../util'
 import { STATUS_LABELS, PRIORITY_LABELS } from '../state'
 import type { AuthorityAction, CategoryInfo, PresetInfo, PublicTask, SelectOption, SessionViewInfo, TaskDetailData, TaskEditValues } from '../types'
 
@@ -48,14 +52,6 @@ export function authorityActionsOf(status: string): AuthorityAction[] {
   }
 }
 
-function WidenIcon() {
-  return (
-    <svg width={13} height={13} viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
 /** DSH-14 依赖序：依赖解除 = done/canceled（0 = 仍阻塞排前；1 = 已解除沉底） */
 function depsRank(sub: { status: string }): number {
   return sub.status === 'done' || sub.status === 'canceled' ? 1 : 0
@@ -86,7 +82,6 @@ export function TaskDetail(props: {
 }) {
   const { detail, categories, presets, tasks, defaultPresetName, sessions, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props
   const task = detail.task
-  const [wide, setWide] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   function transition(action: string): void {
@@ -200,21 +195,21 @@ export function TaskDetail(props: {
   // 子任务列表按依赖序展示：未完成的依赖排前（先执行子任务），已解除依赖（done/canceled）沉底
   const subtasksByDeps = subtaskList.slice().sort((a, b) => depsRank(a) - depsRank(b))
   const openIdentifiers = subtaskList.filter((s) => depsRank(s) === 0).map((s) => s.identifier).join('、')
+  // DSH-23 二次返工：会话字段渲染条件（行 B 的整行条件与字段条件共用，避免两处判断漂移）
+  const hasSession = task.sessionId !== null && task.sessionId !== ''
 
   return (
-    <div className={wide ? 'tb-detail tb-dwide' : 'tb-detail'}>
+    <div className="tb-detail">
+      {/* DSH-23：固定头压成约 6 行——行1 编号+时间两端对齐；字段区 2×2 网格
+          （行 A 分类+主任务、行 B 模式+会话）；行末固定操作条（人工权威操作 + 编辑/删除）。
+          高频验收按钮原本在滚动区顶部，滚动长描述/评论即滚出视野，故上移为 .tb-dh 内常驻条。 */}
       <div className="tb-dh">
-        <div className="tb-key">{task.identifier} · 版本 v{task.version}</div>
+        <div className="tb-dtop">
+          <div className="tb-key">{task.identifier} · 版本 v{task.version}</div>
+          <div className="tb-ml">创建 {formatDateTime(task.createdAt)} · 更新 {formatDateTime(task.updatedAt)}</div>
+        </div>
         <div className="tb-tb">
           <strong>{task.title}</strong>
-          <button
-            className="tb-x"
-            title={wide ? '还原宽度' : '加宽到整幅面板'}
-            aria-label={wide ? '还原宽度' : '加宽到整幅面板'}
-            onClick={() => setWide(!wide)}
-          >
-            <WidenIcon />
-          </button>
           <button className="tb-x" onClick={onClose} aria-label="关闭">✕</button>
         </div>
         <TaskChips
@@ -224,60 +219,72 @@ export function TaskDetail(props: {
             task.claimedBy !== null ? { text: `认领: ${task.claimedBy}` } : { text: '未认领' },
           ]}
         />
-        <div className="tb-dcat">
-          <span>分类</span>
-          <Sel value={categoryOptions.some((o) => o.value === task.categoryId) ? (task.categoryId ?? '') : ''} options={categoryOptions} onChange={updateCategory} />
-        </div>
-        {presets.length > 0 && (
+        {/* DSH-23 二次返工：四字段 2×2 网格（.tb-drow = 固定两列 grid）——
+            行 A 分类+主任务、行 B 模式+会话；列起点由 grid 天然对齐，确定性并排
+            不依赖 flex 换行数学（此前 flex-wrap+50% 基准正是「一行一个」的根因）。
+            模式/会话各自条件渲染；会话格挂 tb-dsess（样式里独占行 B 时归位第二列） */}
+        <div className="tb-drow">
           <div className="tb-dcat">
-            <span>模式</span>
-            <Sel value={modeOptions.some((o) => o.value === task.presetId) ? (task.presetId ?? '') : ''} options={modeOptions} onChange={updatePreset} />
+            <span>分类</span>
+            <Sel value={categoryOptions.some((o) => o.value === task.categoryId) ? (task.categoryId ?? '') : ''} options={categoryOptions} onChange={updateCategory} />
+          </div>
+          <div className="tb-dcat">
+            <span>主任务</span>
+            <Sel value={parentOptions.some((o) => o.value === parentId) ? parentId : ''} options={parentOptions} onChange={updateParent} />
+          </div>
+        </div>
+        {(presets.length > 0 || hasSession) && (
+          <div className="tb-drow">
+            {presets.length > 0 && (
+              <div className="tb-dcat">
+                <span>模式</span>
+                <Sel value={modeOptions.some((o) => o.value === task.presetId) ? (task.presetId ?? '') : ''} options={modeOptions} onChange={updatePreset} />
+              </div>
+            )}
+            {hasSession && (
+              <div className="tb-dcat tb-dsess">
+                <span>会话</span>
+                <button
+                  className="tb-btn"
+                  title={detail.sessionRunning === true ? '打开该任务的执行会话（正在运行）' : '查看该任务的执行会话（已结束也可回放）'}
+                  onClick={() => openTaskSession(task.sessionId!)}
+                >
+                  查看会话
+                </button>
+                <span className={`tb-cp${detail.sessionRunning === true ? ' tb-in_progress' : ''}`}>
+                  {detail.sessionRunning === true ? '运行中' : '已结束'}
+                </span>
+                {/* DSH-23 返工4：不再展示会话 id——会话格只留「查看会话」入口与运行状态
+                    （id 对人类无操作价值且挤占第二列宽度；id 仍保留在 onClick/title 链路里） */}
+              </div>
+            )}
           </div>
         )}
-        <div className="tb-dcat">
-          <span>主任务</span>
-          <Sel value={parentOptions.some((o) => o.value === parentId) ? parentId : ''} options={parentOptions} onChange={updateParent} />
-        </div>
-        {task.sessionId !== null && task.sessionId !== '' && (
-          <div className="tb-dcat">
-            <span>会话</span>
-            <button
-              className="tb-btn"
-              title={detail.sessionRunning === true ? '打开该任务的执行会话（正在运行）' : '查看该任务的执行会话（已结束也可回放）'}
-              onClick={() => openTaskSession(task.sessionId!)}
-            >
-              查看会话
-            </button>
-            <span className={`tb-cp${detail.sessionRunning === true ? ' tb-in_progress' : ''}`}>
-              {detail.sessionRunning === true ? '运行中' : '已结束'}
-            </span>
-            <span className="tb-sub" style={{ fontFamily: 'var(--dsh-font-mono,ui-monospace,monospace)' }}>{truncate(task.sessionId, 26)}</span>
+        {/* 固定操作条：不放 uppercase 小节标题（信息收进按钮组 title），细分隔线与字段区分界 */}
+        <div className="tb-dops">
+          <div className="tb-act" title="人工权威操作（模型无权执行）">
+            {authorityActionsOf(task.status).map((action) => (
+              <button
+                key={action.action}
+                className={action.primary === true ? 'pri' : (action.danger === true ? 'dng' : '')}
+                onClick={() => transition(action.action)}
+              >
+                {action.label}
+              </button>
+            ))}
           </div>
-        )}
-        <div className="tb-ml">创建 {formatDateTime(task.createdAt)} · 更新 {formatDateTime(task.updatedAt)}</div>
+          <span className="tb-dops-sep" aria-hidden="true" />
+          <div className="tb-act" title="任务管理（编辑 / 删除，模型无权执行）">
+            <button onClick={() => { onEdit(); setConfirmDelete(false) }}>✎ 编辑信息</button>
+            {confirmDelete ? (
+              <button className="dng" onClick={deleteTask}>再次点击确认删除</button>
+            ) : (
+              <button className="dng" onClick={() => setConfirmDelete(true)}>删除任务（连同评论）</button>
+            )}
+          </div>
+        </div>
       </div>
       <div className="tb-db tb-scroll">
-        <div className="tb-sec">人工权威操作（模型无权执行）</div>
-        <div className="tb-act">
-          {authorityActionsOf(task.status).map((action) => (
-            <button
-              key={action.action}
-              className={action.primary === true ? 'pri' : (action.danger === true ? 'dng' : '')}
-              onClick={() => transition(action.action)}
-            >
-              {action.label}
-            </button>
-          ))}
-        </div>
-        <div className="tb-sec">任务管理（编辑 / 删除，模型无权执行）</div>
-        <div className="tb-act">
-          <button onClick={() => { onEdit(); setConfirmDelete(false) }}>✎ 编辑信息</button>
-          {confirmDelete ? (
-            <button className="dng" onClick={deleteTask}>再次点击确认删除</button>
-          ) : (
-            <button className="dng" onClick={() => setConfirmDelete(true)}>删除任务（连同评论）</button>
-          )}
-        </div>
         {/* DSH-14：Obsidian 式双向链接——子任务可反向跳主任务，主任务列出全部子任务；
             返工补依赖序：子任务是依赖项，未完成依赖排前并给出告警横幅 */}
         <div className="tb-sec">关联任务（子任务 ↔ 主任务）</div>
@@ -328,8 +335,10 @@ export function TaskDetail(props: {
           </div>
         ))}
         {/* DSH-19：key=任务 id——切换任务即重挂评论框，恢复/保存对应任务的草稿（互不串扰） */}
-        <CmtBox key={task.id} taskKey={task.id} onSend={comment} />
       </div>
+      {/* DSH-23 返工：评论框是 .tb-db 的兄弟节点——详情列是 flex 列，评论输入框常驻底部，
+          滚动长评论/描述时输入框不随之滚走（草稿恢复/重挂逻辑不变） */}
+      <CmtBox key={task.id} taskKey={task.id} onSend={comment} />
     </div>
   )
 }

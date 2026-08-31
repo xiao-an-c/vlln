@@ -1,16 +1,23 @@
 // @vlln/dsh-plugin-taskboard 浏览器 half：全屏看板浮层（shell.overlay 槽位）。
-// 组合：左侧分类栏（纯过滤器）+ 七状态看板列 + 详情抽屉（人类权威操作/编辑/删除/评论）+ 弹窗。
+// 组合：左侧分类栏（纯过滤器）+ 七状态看板列 + 详情列（人类权威操作/编辑/删除/评论）+ 弹窗。
 // 数据：5s 轮询 snapshot + 详情按需拉取；ctx 由入口经 props 注入（仅用 ctx.interval 轮询）。
 // 本组件只做状态编排与装配：RPC 动作分属各子组件（CategorySidebar/TaskDetail/TModal/EModal），
 // 列渲染在 BoardColumn，卡片与角标在 TaskCard，展示工具在 util.ts。
 //
-// DSH-8 优化：看板可全屏（头部 ⛶）、抽屉可加宽、Markdown 渲染、body 级 Portal 浮动窗口语义；
-// DSH-12 优化：更名 AIDO、done/canceled 列折叠、Esc 分层退出（全屏 → 抽屉 → 关板，一次一层）。
+// DSH-8 优化：看板可全屏（头部 ⛶）、Markdown 渲染、body 级 Portal 浮动窗口语义；
+// DSH-12 优化：更名 AIDO、done/canceled 列折叠、Esc 分层退出（全屏 → 详情 → 关板，一次一层）。
 // DSH-14 优化：任务关联（子任务 ↔ 主任务，Obsidian 式双向链接）—— 关联派生数据（卡片角标）、
-// 抽屉双向链接区（主任务/子任务互访）、新建/编辑弹窗与抽屉的主任务选择、从父任务新建子任务；
-// 返工补依赖序：子任务是依赖项——快照归一带依赖进度，卡片 ⛔ 依赖未完成角标，抽屉依赖告警横幅。
+// 详情双向链接区（主任务/子任务互访）、新建/编辑弹窗与详情的主任务选择、从父任务新建子任务；
+// 返工补依赖序：子任务是依赖项——快照归一带依赖进度，卡片 ⛔ 依赖未完成角标，详情依赖告警横幅。
 // DSH-15 优化：会话结束可见——host 报告的最近结束 Worker 会话触发浏览器会话基线刷新（侧栏
-// 立即恢复显示）；详情抽屉「查看会话」打不开时挂内置会话回放查看器（SModal）。
+// 立即恢复显示）；详情「查看会话」打不开时挂内置会话回放查看器（SModal）。
+// DSH-22 优化：详情不再是浮动抽屉，作为 tb-layout 流内右区列，列左缘 Splitter 拖拽调宽
+// （clamp）+ localStorage 宽度记忆。
+// DSH-24 优化：工作空间选择记忆——projId 惰性读 localStorage、变更统一落盘，
+// 刷新浏览器/重开看板后自动恢复上次选中的工作空间（记忆失效时走既有回落并回写修正）。
+// DSH-25 优化：左右布局——左栏「分类 | 助手」二选一面板切换，切换行放在原分类标题位置
+// （返工反馈：上下堆叠太占空间），左栏整体拖拽调宽（记忆 tb:width:left）；右栏只剩详情
+// （键 tb:width:right 沿用，语义收窄为详情列宽），DSH-22 的 z 轴层叠特例删除。
 import { useEffect, useRef, useState } from 'react'
 import { call } from '../rpc'
 import { newTaskDraftPrefix } from '../draft'
@@ -24,6 +31,7 @@ import { BoardColumn } from './BoardColumn'
 import { CategorySidebar } from './CategorySidebar'
 import { ChatPanel } from './ChatPanel'
 import { TaskDetail, type SessionsFace } from './TaskDetail'
+import { Splitter } from './Splitter'
 import { BodyPortal } from './Portal'
 import { descendantIdsOf } from '../util'
 import type { PresetInfo, PublicTask, RelatedTaskInfo, Snapshot, TaskDetailData, TaskEditValues, TaskFormValues } from '../types'
@@ -37,6 +45,58 @@ export interface BoardClientContext {
 const POLL_MS = 5000
 /** 「＋ 新建分类」之外的两个固定过滤行 */
 const UNCATEGORIZED = 'none'
+
+// ---- DSH-25：左右布局尺寸规格与本地记忆 ----
+// 左栏（分类+对话上下堆叠）与右栏（详情列）各自拖拽调宽（320–720）；键与 draft.ts 草稿
+// 记忆同风格（读写全部 try/catch 静默降级）——尺寸记忆只是体验增强，存取失败绝不影响布局。
+// tb:width:right 沿用 DSH-22 起的键：语义收窄为「详情列宽」，存量记忆直接生效、无需清理。
+const LEFT_WIDTH = { min: 320, max: 720, def: 460 }
+const LEFT_WIDTH_KEY = 'tb:width:left'
+const RIGHT_WIDTH = { min: 320, max: 720, def: 460 }
+const RIGHT_WIDTH_KEY = 'tb:width:right'
+// 旧「双列布局 / 上下分层」的遗留键：结构已改，启动时顺手清掉，避免僵尸数据
+const LEGACY_WIDTH_KEYS = ['tb:width:chat', 'tb:width:detail', 'tb:height:chat']
+
+interface SizeSpec { min: number; max: number; def: number }
+
+/** 尺寸 clamp：非法值（越界/NaN）一律拉回 [min, max] 区间 */
+function clampSize(size: number, spec: SizeSpec): number {
+  return Math.min(spec.max, Math.max(spec.min, size))
+}
+
+/** 读记忆尺寸：无记录/解析失败按默认值；历史越界值按当前 clamp 规格收敛 */
+function loadSize(key: string, spec: SizeSpec): number {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return spec.def
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? clampSize(parsed, spec) : spec.def
+  } catch { return spec.def }
+}
+
+/** 写记忆尺寸：配额满/隐私模式等异常静默放弃 */
+function saveSize(key: string, size: number): void {
+  try { localStorage.setItem(key, String(size)) } catch { /* 记忆丢弃，尺寸仍即时生效 */ }
+}
+
+// ---- DSH-24：工作空间选择记忆（键风格对齐 tb:width:right；读写对齐 loadSize/saveSize）----
+// 记忆只是体验增强：localStorage 不可用/配额满/隐私模式一律静默降级，选择功能本身不受影响。
+// 读出的值不做客户端格式校验——project id 是 host 发的不透明字符串，客户端无法区分
+// 「损坏值」与「合法但已失效的 id」，两者统一交给快照回落逻辑兜底（不在列表 → 回落 + 回写修正）。
+const PROJ_LAST_KEY = 'tb:proj:last'
+
+/** 读记忆的工作空间 id：无记录/空值/读取抛错一律返回空串（按无记忆处理，走既有回落） */
+function loadProjLast(): string {
+  try {
+    const raw = localStorage.getItem(PROJ_LAST_KEY)
+    return typeof raw === 'string' ? raw : ''
+  } catch { return '' }
+}
+
+/** 写记忆的工作空间 id：配额满/隐私模式等异常静默放弃（选择仍即时生效） */
+function saveProjLast(id: string): void {
+  try { localStorage.setItem(PROJ_LAST_KEY, id) } catch { /* 记忆丢弃，选择仍即时生效 */ }
+}
 
 function FullscreenIcon({ active }: { active: boolean }) {
   return (
@@ -115,11 +175,14 @@ function normalizeTask(t: PublicTask): PublicTask {
 export function App({ ctx }: { ctx: BoardClientContext }) {
   const [isOpen] = useOpen()
   const [snap, setSnap] = useState<Snapshot | null>(null)
-  const [projId, setProjId] = useState('')
+  // DSH-24：projId 初值惰性读 localStorage 记忆（对齐 stackW 的 useState(() => load) 写法）——
+  // 刷新浏览器后重挂组件，从记忆恢复上次选中的工作空间，而不是回落第一个项目
+  const [projId, setProjId] = useState(() => loadProjLast())
   const [catSel, setCatSel] = useState('')
   const [error, setError] = useState('')
   const [modal, setModal] = useState<'' | 'task'>('')
-  // AIDO 对话：看板右栏聊天面板开关（绑定当前选中项目）
+  // AIDO 对话：助手面板开关（绑定当前选中项目；DSH-25 返工起与分类在左栏二选一切换，
+  // chatOpen=true = 左栏显示助手面板、分类面板让位；头部不再另设对话开关）
   const [chatOpen, setChatOpen] = useState(false)
   // 新建弹窗重挂计数：对话「变成任务」预填草稿后强制 TModal 重读草稿（弹窗已开时也生效）
   const [modalNonce, setModalNonce] = useState(0)
@@ -141,6 +204,27 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const endedSeen = useRef<Set<string>>(new Set())
   // 对话「变成任务」的预填内容（null = 普通新建；仅作用于下一次打开的 TModal）
   const [chatPrefill, setChatPrefill] = useState<{ title: string; desc: string } | null>(null)
+  // ---- DSH-25：左栏（分类+对话）与右栏（详情列）各自的宽度状态 + ref 镜像 ----
+  // 初值读 localStorage 记忆，改动即写回。两栏共用同一套机制（规格/键不同），
+  // 拖拽换算差异只在方向：左栏分隔条在其右缘（base + totalDx），右栏分隔条在其左缘（base - totalDx）。
+  const [leftW, setLeftW] = useState(() => loadSize(LEFT_WIDTH_KEY, LEFT_WIDTH))
+  const [stackW, setStackW] = useState(() => loadSize(RIGHT_WIDTH_KEY, RIGHT_WIDTH))
+  // 尺寸基准的 ref 镜像：拖拽是连续事件（pointermove），React 18 下相邻 move 的重渲染
+  // 会被合并/延后——从渲染闭包读值会丢事件，整板重渲染变慢时肉眼可见地「不跟手」。
+  // 事件内先同步推进 ref 再入 state，相邻 move 互不依赖重渲染。
+  const leftWRef = useRef(leftW)
+  const stackWRef = useRef(stackW)
+  // 拖拽换算基准：Splitter 的 onDragStart（pointerdown）时刻的尺寸快照。
+  // 尺寸 = 快照 ± 指针累计位移，是指针位置的纯函数——事件丢失/重复都不漂移，
+  // 反向拖动立即重新贴合指针（修复「指针悬空一段后猛跳」）。
+  const leftDragBase = useRef(0)
+  const stackDragBase = useRef(0)
+  // 旧「双列布局」遗留键一次性清理（尽力而为；结构已改，避免僵尸数据常驻）
+  useEffect(function () {
+    for (const key of LEGACY_WIDTH_KEYS) {
+      try { localStorage.removeItem(key) } catch { /* 忽略 */ }
+    }
+  }, [])
 
   /** 打开新建任务弹窗（parent 非空 = 从父任务抽屉进入，主任务固定不可改） */
   function openCreate(parent: RelatedTaskInfo | null = null): void {
@@ -155,6 +239,30 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
     setNewParent(null)
     setModalNonce((n) => n + 1)
     setModal('task')
+  }
+
+  // ---- DSH-25：左栏宽度变更统一入口（clamp + 即时落盘）；值以 ref 为准（见上方 ref 镜像注释）----
+  function applyLeftWidth(width: number): void {
+    const next = clampSize(width, LEFT_WIDTH)
+    leftWRef.current = next
+    setLeftW(next)
+    saveSize(LEFT_WIDTH_KEY, next)
+  }
+
+  // ---- 右栏（详情列）宽度变更统一入口：机制同 applyLeftWidth，键/规格不同 ----
+  function applyStackWidth(width: number): void {
+    const next = clampSize(width, RIGHT_WIDTH)
+    stackWRef.current = next
+    setStackW(next)
+    saveSize(RIGHT_WIDTH_KEY, next)
+  }
+
+  // ---- DSH-24：项目选择统一入口（setState 即时生效 + localStorage 落盘）----
+  // projId 的全部变更路径（头部 Sel、快照回落）都从这里走，避免某条路径忘记落盘
+  // 导致「看起来选中了、刷新又丢」的记忆缺口；写入失败静默，不影响本次选择。
+  function selectProj(id: string): void {
+    setProjId(id)
+    saveProjLast(id)
   }
 
   // ---- 数据获取：快照轮询 / 自动化状态 / 任务详情（全部依赖 isOpen 与 tk） ----
@@ -185,7 +293,11 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   useEffect(function () {
     if (snap === null || snap.projects.length === 0) return
     const found = snap.projects.some((p) => p.id === projId)
-    if (!found) setProjId(snap.projects[0].id)
+    // DSH-24：回落走 selectProj 统一落盘——记忆的 id 不在快照项目列表（store 被重置/
+    // 换浏览器 profile 等）时，除回落第一个项目外，还要把存储值同步修正为回落后
+    // 的 id，不留僵尸 id（下次刷新又拿失效 id 走一遍回落）。项目列表为空时上面已
+    // 提前返回：保持 projId 原值、不写存储。
+    if (!found) selectProj(snap.projects[0].id)
   }, [snap])
 
   useEffect(function () {
@@ -267,6 +379,9 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
     return t.categoryId === effCat
   })
   const defaultPresetName = presetNames[presetDef] ?? presetDef
+  // DSH-25：助手面板显示条件（开关打开且当前项目有效）——tab 高亮与面板渲染同源，
+  // 项目失效的瞬态自动落回分类面板，不会出现「助手 tab 亮着、显示的却是分类」
+  const chatVisible = chatOpen && project !== null
 
   function isFolded(status: string, count: number): boolean {
     if (!(FOLD_STATUSES as string[]).includes(status)) return false
@@ -447,17 +562,8 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
             <span className="tb-sub">
               {`${APP_SUB} · ${snap === null ? '…' : `${project !== null ? `${project.name} · ` : ''}${tasks.length} 个任务`}`}
             </span>
-            <Sel value={projId} options={projectOptions} onChange={setProjId} />
+            <Sel value={projId} options={projectOptions} onChange={selectProj} />
             <button className="tb-btn" onClick={() => openCreate()}>＋ 任务</button>
-            {projects.length > 0 && (
-              <button
-                className={chatOpen ? 'tb-btn on' : 'tb-btn'}
-                title={chatOpen ? '收起规划助手' : '打开规划助手（绑定当前项目；只研究规划，不执行工作）'}
-                onClick={() => setChatOpen(!chatOpen)}
-              >
-                {chatOpen ? '● 对话：开' : '○ 对话'}
-              </button>
-            )}
             {modeSelector}
             {automationButton}
             <span className="tb-spacer" />
@@ -472,36 +578,79 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
             <button className="tb-btn" onClick={() => setOpen(false)}>关闭</button>
           </div>
           {error !== '' && <div className="tb-err">{error}</div>}
+          {/* DSH-25 返工：左右布局——左栏「分类 | 助手」二选一面板（切换行在原分类标题位置）
+              | 看板 | [详情时] 分隔条 + 右栏（只剩详情，DSH-22 的 z 轴层叠已删） */}
           <div className="tb-layout">
-            {sidebar}
+            {projects.length > 0 && (
+              <div className="tb-left" style={{ width: leftW }}>
+                {/* 切换行取代分类自带标题（CategorySidebar 不再渲染 .tb-side-h）；
+                    chatOpen 即「助手面板打开」的唯一状态源，头部不再另设对话开关 */}
+                <div className="tb-left-tabs">
+                  <button
+                    className={chatVisible ? 'tb-left-tab' : 'tb-left-tab on'}
+                    onClick={() => setChatOpen(false)}
+                  >
+                    分类
+                  </button>
+                  <button
+                    className={chatVisible ? 'tb-left-tab on' : 'tb-left-tab'}
+                    title="规划助手（绑定当前项目；只研究规划，不执行工作）"
+                    disabled={project === null}
+                    onClick={() => setChatOpen(true)}
+                  >
+                    助手
+                  </button>
+                </div>
+                {chatVisible ? (
+                  <ChatPanel
+                    ctx={ctx}
+                    projectId={projId}
+                    projectName={project.name}
+                    onClose={() => setChatOpen(false)}
+                    onComposeTask={composeTaskFromChat}
+                  />
+                ) : (
+                  sidebar
+                )}
+                {/* 分隔条钉在左栏右缘（absolute 定位见样式）：向右拖=加宽，双击重置 */}
+                <Splitter
+                  title="拖拽调宽左栏（双击重置默认）"
+                  onDragStart={() => { leftDragBase.current = leftWRef.current }}
+                  onResize={(totalDx) => applyLeftWidth(leftDragBase.current + totalDx)}
+                  onReset={() => applyLeftWidth(LEFT_WIDTH.def)}
+                />
+              </div>
+            )}
             <div className="tb-main tb-scroll">{board}</div>
-            {chatOpen && project !== null && (
-              <ChatPanel
-                ctx={ctx}
-                projectId={projId}
-                projectName={project.name}
-                onComposeTask={composeTaskFromChat}
-              />
+            {detD !== null && (
+              <>
+                <Splitter
+                  title="拖拽调宽详情列（双击重置默认）"
+                  onDragStart={() => { stackDragBase.current = stackWRef.current }}
+                  onResize={(totalDx) => applyStackWidth(stackDragBase.current - totalDx)}
+                  onReset={() => applyStackWidth(RIGHT_WIDTH.def)}
+                />
+                <div className="tb-right" style={{ width: stackW }}>
+                  <TaskDetail
+                    detail={detD}
+                    categories={categories}
+                    presets={presets}
+                    tasks={projTasks}
+                    defaultPresetName={defaultPresetName}
+                    sessions={ctx.sessions}
+                    onClose={() => setDetId(null)}
+                    onChanged={bump}
+                    onActionError={reportError}
+                    onEdit={() => setEditOpen(true)}
+                    onOpenTask={openTask}
+                    onAddSubtask={() => openCreate({ id: detD.task.id, identifier: detD.task.identifier, title: detD.task.title, status: detD.task.status })}
+                    onReplay={(id) => setSessId(id)}
+                    onBoardClose={() => setOpen(false)}
+                  />
+                </div>
+              </>
             )}
           </div>
-          {detD !== null && (
-            <TaskDetail
-              detail={detD}
-              categories={categories}
-              presets={presets}
-              tasks={projTasks}
-              defaultPresetName={defaultPresetName}
-              sessions={ctx.sessions}
-              onClose={() => setDetId(null)}
-              onChanged={bump}
-              onActionError={reportError}
-              onEdit={() => setEditOpen(true)}
-              onOpenTask={openTask}
-              onAddSubtask={() => openCreate({ id: detD.task.id, identifier: detD.task.identifier, title: detD.task.title, status: detD.task.status })}
-              onReplay={(id) => setSessId(id)}
-              onBoardClose={() => setOpen(false)}
-            />
-          )}
           {modalEl}
         </div>
       </div>

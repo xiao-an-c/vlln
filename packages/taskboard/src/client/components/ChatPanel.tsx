@@ -1,4 +1,4 @@
-// @vlln/dsh-plugin-taskboard 浏览器 half：AIDO 规划助手面板（看板右栏）。
+// @vlln/dsh-plugin-taskboard 浏览器 half：AIDO 规划助手面板（看板左栏·与分类二选一面板，DSH-25 起）。
 // 交互完全对齐 DSH 原生对话（dsh-client-ui-conversation 的视觉规格，token 实测自运行页面）：
 // - 助手消息：无气泡平文（16px/24px，label-primary），Markdown 渲染
 // - 人类消息：右对齐气泡（--dsw-specific-bubble，圆角 22，padding 10 16，max-width 82%）
@@ -23,6 +23,9 @@ type ChatFeedItem =
   | { seq: number; kind: 'toolend'; callId?: string; name?: string; error?: boolean; title?: string }
   | { seq: number; kind: 'notice'; text: string }
   | { seq: number; kind: 'turn'; phase: 'start' | 'end' }
+
+/** 会话列表行（host chat.status 返回；id 为元会话 id，poll/send 都用它） */
+type ChatSessionInfo = { id: string; title: string; createdAt: string; lastActiveAt: string; live: boolean }
 
 type ChatLine =
   | { role: 'user'; text: string }
@@ -138,30 +141,61 @@ export function ChatPanel(props: {
   ctx: { interval(fn: () => void, ms: number): () => void }
   projectId: string
   projectName: string
+  /** 关闭对话层（头部右上角 ✕，与详情层同款 tb-x；层叠露出底层详情） */
+  onClose: () => void
   /** 「变成任务」：App 侧预填新建任务弹窗（title 取首行，desc 全文） */
   onComposeTask: (title: string, desc: string) => void
 }) {
-  const { ctx, projectId, projectName, onComposeTask } = props
+  const { ctx, projectId, projectName, onClose, onComposeTask } = props
   const [lines, setLines] = useState<ChatLine[]>([])
   const [busy, setBusy] = useState(false)
   const [input, setInput] = useState('')
   const [error, setError] = useState('')
+  // DSH-20 会话列表：当前查看的会话 + 全部会话（新建/切换/回看历史）
+  const [sessions, setSessions] = useState<ChatSessionInfo[]>([])
+  const [sessId, setSessId] = useState('')
+  const sessIdRef = useRef('')
   const sinceRef = useRef(0)
   const listRef = useRef<HTMLDivElement | null>(null)
 
-  // 轮询：按项目隔离 —— 切项目即重置本地行视图并从零拉 feed（host feed 按项目分键）
+  /** 拉会话列表并同步当前查看的会话（打开面板/切项目/新建后调用） */
+  function refreshSessions() {
+    call<{ sessionId?: string | null; sessions?: ChatSessionInfo[] }>('chat.status', { projectId })
+      .then(function (r) {
+        const list = Array.isArray(r.sessions) ? r.sessions : []
+        setSessions(list)
+        setSessId(function (prev) {
+          const next = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : (list[0]?.id ?? '')
+          // 用户正在看的会话不在默认位（如刚切到历史会话）时不打断视图；仅初始化/失效时跟随
+          if (prev !== '' && list.some((s) => s.id === prev)) return prev
+          if (next !== prev) {
+            sessIdRef.current = next
+            sinceRef.current = 0
+            setLines([])
+          }
+          return next
+        })
+      })
+      .catch(function () { /* host 未就绪：下轮重试 */ })
+  }
+
+  // 轮询：按项目 + 当前查看的会话隔离 —— 切项目/切会话即重置本地行视图并从零拉 feed
   useEffect(function () {
     sinceRef.current = 0
+    sessIdRef.current = ''
     setLines([])
     setBusy(false)
     setError('')
+    setSessions([])
+    setSessId('')
+    refreshSessions()
     let alive = true
     let pending = false
     async function poll() {
       if (pending) return
       pending = true
       try {
-        const r = await call<{ items?: ChatFeedItem[]; busy?: boolean }>('chat.poll', { projectId, since: sinceRef.current })
+        const r = await call<{ items?: ChatFeedItem[]; busy?: boolean }>('chat.poll', { projectId, sessionId: sessIdRef.current || undefined, since: sinceRef.current })
         if (!alive) return
         const items = Array.isArray(r.items) ? r.items : []
         if (items.length > 0) {
@@ -179,7 +213,37 @@ export function ChatPanel(props: {
     poll()
     const stop = ctx.interval(poll, 1200)
     return function () { alive = false; stop() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, ctx])
+
+  /** 切换查看的会话（下拉选择）：重置行视图，下一轮 poll 从零回放该会话 feed */
+  function switchSession(id: string) {
+    if (id === sessIdRef.current) return
+    sessIdRef.current = id
+    setSessId(id)
+    sinceRef.current = 0
+    setLines([])
+    setBusy(false)
+    setError('')
+  }
+
+  /** 新建会话：host 归档旧活 Agent（feed 保留可回看），返回新会话 id */
+  async function newSession() {
+    setError('')
+    try {
+      const r = await call<{ sessionId?: string }>('chat.new', { projectId })
+      if (typeof r.sessionId === 'string' && r.sessionId !== '') {
+        sessIdRef.current = r.sessionId
+        setSessId(r.sessionId)
+      }
+      sinceRef.current = 0
+      setLines([])
+      setBusy(false)
+      refreshSessions()
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
 
   // 新行自动滚底
   useEffect(function () {
@@ -193,7 +257,13 @@ export function ChatPanel(props: {
     setInput('')
     setError('')
     try {
-      await call('chat.send', { projectId, text })
+      const r = await call<{ sessionId?: string }>('chat.send', { projectId, sessionId: sessIdRef.current || undefined, text })
+      // 首条消息懒创建会话 / 历史会话复活：同步会话列表与当前查看 id
+      if (typeof r.sessionId === 'string' && r.sessionId !== '' && r.sessionId !== sessIdRef.current) {
+        sessIdRef.current = r.sessionId
+        setSessId(r.sessionId)
+      }
+      refreshSessions()
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -265,6 +335,22 @@ export function ChatPanel(props: {
       <div className="tbcc-head">
         <span className={busy ? 'tbcc-dot busy' : 'tbcc-dot'} title={busy ? '回合进行中' : '空闲'} />
         <span className="tbcc-title" title={`规划助手 · ${projectName}`}>规划助手 · {projectName}</span>
+        <span className="tbcc-spacer" />
+        {/* 会话列表（DSH-20）：历史会话可回看，＋ 新建 AI 助手会话 */}
+        <select
+          className="tbcc-sessSel"
+          value={sessId}
+          title="切换/查看历史会话"
+          onChange={(e) => switchSession(e.target.value)}
+        >
+          {sessId === '' && <option value="">新对话</option>}
+          {sessions.map(function (s) {
+            return <option key={s.id} value={s.id}>{s.title}{s.live ? ' · 进行中' : ''}</option>
+          })}
+        </select>
+        <button type="button" className="tbcc-sessNew" title="新建 AI 助手会话" onClick={newSession}>＋</button>
+        {/* DSH-22 返工：右上角关闭按钮（与详情层同款 tb-x），收起对话层不动详情层 */}
+        <button type="button" className="tb-x" title="关闭对话" aria-label="关闭对话" onClick={onClose}>✕</button>
       </div>
       <div className="tbcc-scroll" ref={listRef}>
         {empty ? (

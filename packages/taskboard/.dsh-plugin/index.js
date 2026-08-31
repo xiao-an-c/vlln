@@ -152,6 +152,7 @@ var CHAT_FEED_MAX = 800;
 var CHAT_STORE_PATH = ".dsh/taskboard-chat.json";
 var CHAT_SAVE_INTERVAL_MS = 1e3;
 var CHAT_RECENT_CALLS_CAP = 256;
+var CHAT_SESSIONS_MAX_PER_PROJECT = 30;
 var WORKER_PRESET = "standard";
 var HUMAN_ACTIONS = {
   approve: { from: ["backlog"], to: "todo" },
@@ -734,10 +735,15 @@ function createRpcHandler(deps) {
       const sessionId = str(a.sessionId, "sessionId", 80);
       return sessionView.transcript(sessionId);
     },
-    // ---- AIDO 对话（聊天面板）：项目绑定的人类 ↔ 助理会话 ----
+    // ---- AIDO 规划助手（聊天面板）：按项目维护会话列表（新建/切换/查看历史） ----
     "chat.status": (a) => {
       findProject(store, str(a.projectId, "projectId", 64));
       return chat.status(a);
+    },
+    // 新建会话（归档旧活 Agent，feed 保留可回看）
+    "chat.new": (a) => {
+      findProject(store, str(a.projectId, "projectId", 64));
+      return chat.new(a);
     },
     "chat.send": (a) => {
       findProject(store, str(a.projectId, "projectId", 64));
@@ -1621,6 +1627,7 @@ function createSessionView(deps) {
 
 // src/planner.ts
 var PLANNER_SECTION_NAME = "deployment:persona";
+var PLANNER_BOARD_CONTEXT_NAME = "aido:board";
 var PLANNER_DENIED_TOOLS = [
   "bash",
   "pwsh",
@@ -1661,6 +1668,7 @@ function plannerPrompt(cwd) {
     "- \u7528 read / glob / grep \u9605\u8BFB\u5DE5\u4F5C\u533A\u4EE3\u7801\u4E0E\u6587\u6863\uFF1B\u7528 web_search / web_fetch \u67E5\u5916\u90E8\u8D44\u6599\u3002",
     "- \u7528 taskboard_list / taskboard_get \u4E86\u89E3\u770B\u677F\u73B0\u72B6\uFF0C\u89C4\u5212\u524D\u5148\u770B\uFF0C\u907F\u514D\u4E0E\u65E2\u6709\u4EFB\u52A1\u91CD\u590D\u3002",
     "- \u7528 taskboard_draft \u8D77\u8349\u4EFB\u52A1\uFF08\u76F4\u63A5\u8FDB backlog \u7B49\u4EBA\u7C7B\u5BA1\u6279\uFF09\uFF1B\u7528 taskboard_draft_update \u4FEE\u6539\u4ECD\u5728 backlog \u7684\u8349\u7A3F\u3002",
+    "- AIDO \u770B\u677F\u53EA\u6CE8\u5165\u5B9A\u4F4D\u4FE1\u606F\uFF08\u7ED1\u5B9A\u9879\u76EE\u3001\u5168\u90E8\u9879\u76EE\u3001\u5206\u7C7B\u3001\u4EFB\u52A1\u7EDF\u8BA1\u8BA1\u6570\uFF09\uFF1B\u4EFB\u52A1\u660E\u7EC6\u4E0D\u6CE8\u5165\uFF0C\u7528 taskboard_list / taskboard_get \u6309\u9700\u67E5\u8BE2\uFF0Cproject_id \u4E00\u5F8B\u7528\u6CE8\u5165\u6570\u636E\u91CC\u7ED9\u51FA\u7684\u7CBE\u786E id\uFF0C\u4E0D\u8981\u5411\u4EBA\u7C7B\u7D22\u8981\u8FD9\u4E9B id\u3002",
     "",
     "\u786C\u6027\u8FB9\u754C\uFF08\u7CFB\u7EDF\u5DF2\u5F3A\u5236\uFF0C\u4E0D\u8981\u5C1D\u8BD5\u7ED5\u8FC7\uFF09\uFF1A",
     "- \u4F60\u4E0D\u80FD\u6267\u884C\u4EFB\u52A1\uFF1A\u5199\u6587\u4EF6\u3001\u8DD1\u547D\u4EE4\u3001\u6D3E\u5DE5\u3001\u8BA4\u9886\u4EFB\u52A1\u3001\u5B50\u4EE3\u7406\u3001\u5F39\u7A97\u63D0\u95EE\u7B49\u6267\u884C\u7C7B\u5DE5\u5177\u5747\u5DF2\u7981\u7528\u3002",
@@ -1674,8 +1682,29 @@ function plannerPrompt(cwd) {
     "\u56DE\u590D\u98CE\u683C\uFF1A\u76F4\u63A5\u3001\u6709\u4F9D\u636E\uFF08\u5F15\u7528\u8BFB\u5230\u7684\u6587\u4EF6\u4E0E\u8BC1\u636E\uFF09\u3001\u4E2D\u6587\u4E3A\u4E3B\u3002"
   ].join("\n");
 }
+function renderBoardContext(args) {
+  const { store, projectId } = args;
+  const projects = Array.isArray(store.projects) ? store.projects : [];
+  const tasks = Array.isArray(store.tasks) ? store.tasks : [];
+  const lines = [];
+  lines.push("\u4EE5\u4E0B\u662F AIDO \u770B\u677F\u7684\u5B9A\u4F4D\u4FE1\u606F\uFF08\u8F7B\u91CF\u6CE8\u5165\uFF0C\u6BCF\u4E2A\u5BF9\u8BDD\u6B65\u66F4\u65B0\uFF1B\u4EFB\u52A1\u660E\u7EC6\u4E0D\u6CE8\u5165\uFF0C\u9700\u8981\u65F6\u7528 taskboard_list / taskboard_get \u6309\u9700\u67E5\u8BE2\uFF09\u3002taskboard_* \u5DE5\u5177\u7684 project_id/task_id \u4E00\u5F8B\u7528\u8FD9\u91CC\u7ED9\u51FA\u7684\u7CBE\u786E id\uFF1B\u5BF9 backlog \u8349\u7A3F\u53EF\u7528 taskboard_draft_update \u4FEE\u6539\uFF08\u6CE8\u610F version\uFF09\uFF0C\u5BA1\u6279\uFF08approve\uFF09\u7531\u4EBA\u7C7B\u64CD\u4F5C\u3002");
+  const allProjects = projects.map((p) => `${p.name}=project_id:${p.id}`);
+  if (allProjects.length > 0) lines.push(`\u5168\u90E8\u9879\u76EE: ${allProjects.join("\uFF1B")}`);
+  const project = projects.find((p) => p.id === projectId);
+  if (project === void 0) {
+    lines.push(`\u7ED1\u5B9A\u9879\u76EE: \u5F53\u524D\u7ED1\u5B9A\u7684\u9879\u76EE\uFF08${projectId}\uFF09\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u63D0\u9192\u4EBA\u7C7B\u5728\u770B\u677F\u91CD\u65B0\u9009\u62E9\u9879\u76EE\u540E\u518D\u89C4\u5212\u3002`);
+    return lines.join("\n");
+  }
+  lines.push(`\u7ED1\u5B9A\u9879\u76EE: ${project.name}\uFF08project_id=${project.id}\uFF0C\u8DEF\u5F84=${project.path}\uFF09\u2014\u2014taskboard_list \u67E5\u672C\u9879\u76EE\u4EFB\u52A1\u5C31\u7528\u8FD9\u4E2A project_id`);
+  const cats = (project.categories ?? []).map((c) => `${c.name}=category_id:${c.id}`);
+  if (cats.length > 0) lines.push(`\u672C\u9879\u76EE\u5206\u7C7B: ${cats.join("\uFF1B")}`);
+  const mine = tasks.filter((t) => t.projectId === project.id);
+  const stat = STATUSES.map((s) => `${s}=${mine.filter((t) => t.status === s).length}`).join(" ");
+  lines.push(`\u4EFB\u52A1\u7EDF\u8BA1: ${stat}\uFF08\u5171 ${mine.length} \u4E2A\uFF1B\u4EC5\u8BA1\u6570\uFF0C\u660E\u7EC6\u7528 taskboard_list \u6309\u9700\u67E5\u8BE2\uFF09`);
+  return lines.join("\n");
+}
 function composePlanner(agentCtx, opts) {
-  const result = { persona: false, denied: [] };
+  const result = { persona: false, denied: [], board: false };
   let systemPrompt;
   try {
     systemPrompt = agentCtx.get("systemPrompt");
@@ -1712,7 +1741,30 @@ function composePlanner(agentCtx, opts) {
   } else {
     opts.logErr("taskboard: tools service unavailable; planner tool fence not applied");
   }
-  opts.log(`taskboard: planner composed (persona=${result.persona}, denied=${result.denied.length} tools)`);
+  if (opts.board !== void 0) {
+    if (systemPrompt !== void 0 && systemPrompt !== null && typeof systemPrompt.context === "function") {
+      try {
+        systemPrompt.context({
+          name: PLANNER_BOARD_CONTEXT_NAME,
+          order: 70,
+          text: () => {
+            try {
+              return opts.board();
+            } catch (e) {
+              opts.logErr(`taskboard: board context render failed ${messageOf(e)}`);
+              return "";
+            }
+          }
+        });
+        result.board = true;
+      } catch (e) {
+        opts.logErr(`taskboard: planner board context failed ${messageOf(e)}`);
+      }
+    } else {
+      opts.logErr("taskboard: systemPrompt.context unavailable; board injection not applied");
+    }
+  }
+  opts.log(`taskboard: planner composed (persona=${result.persona}, denied=${result.denied.length} tools, board=${result.board})`);
   return result;
 }
 
@@ -1726,13 +1778,19 @@ function payloadOf(event) {
   const data = event.data;
   return data !== null && typeof data === "object" ? data : {};
 }
+function normItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((i) => i !== null && typeof i === "object" && Number.isFinite(i.seq) && typeof i.kind === "string");
+}
 function createChatAdvisor(deps) {
   const { g, log, logErr, store, projectPath, presets, linker } = deps;
-  const sessions = /* @__PURE__ */ new Map();
-  const projectIdBySession = /* @__PURE__ */ new Map();
+  const metas = /* @__PURE__ */ new Map();
   const feeds = /* @__PURE__ */ new Map();
+  const live = /* @__PURE__ */ new Map();
+  const metaIdByDshSession = /* @__PURE__ */ new Map();
   const recentCalls = /* @__PURE__ */ new Map();
   let createSeq = 0;
+  const now = () => (/* @__PURE__ */ new Date()).toISOString();
   const fsService = g.get("fs");
   let writeChain = Promise.resolve();
   let dirty = false;
@@ -1741,22 +1799,43 @@ function createChatAdvisor(deps) {
     try {
       const target = await fsService.resolve(CHAT_STORE_PATH);
       const blob = JSON.parse(await fsService.readText(target));
-      if (blob === null || typeof blob !== "object" || blob.projects === null || typeof blob.projects !== "object") return;
+      if (blob === null || typeof blob !== "object") return;
       let restored = 0;
-      for (const [projectId, saved] of Object.entries(blob.projects)) {
-        if (saved === null || typeof saved !== "object" || !Array.isArray(saved.items)) continue;
-        const items = saved.items.filter((i) => i !== null && typeof i === "object" && Number.isFinite(i.seq) && typeof i.kind === "string");
-        if (items.length === 0) continue;
-        const existing = feeds.get(projectId);
-        if (existing !== void 0 && (existing.items.length > 0 || existing.seq > 0)) continue;
-        const clipped = items.slice(-CHAT_FEED_MAX);
-        const seq = clipped.reduce((max, i) => Math.max(max, i.seq), Number(saved.seq) || 0);
-        feeds.set(projectId, { seq, items: clipped, busy: false });
-        restored += 1;
+      if (blob.sessions !== null && typeof blob.sessions === "object") {
+        for (const [metaId, saved] of Object.entries(blob.sessions)) {
+          if (saved === null || typeof saved !== "object" || typeof saved.projectId !== "string" || saved.projectId === "") continue;
+          const items = normItems(saved.items);
+          if (typeof metas.get(metaId) !== "undefined") continue;
+          metas.set(metaId, {
+            id: metaId,
+            projectId: saved.projectId,
+            title: typeof saved.title === "string" && saved.title !== "" ? saved.title : "\u4F1A\u8BDD",
+            createdAt: typeof saved.createdAt === "string" ? saved.createdAt : now(),
+            lastActiveAt: typeof saved.lastActiveAt === "string" ? saved.lastActiveAt : now()
+          });
+          const clipped = items.slice(-CHAT_FEED_MAX);
+          const seq = clipped.reduce((max, i) => Math.max(max, i.seq), Number(saved.seq) || 0);
+          feeds.set(metaId, { seq, items: clipped, busy: false });
+          restored += 1;
+        }
       }
-      if (restored > 0) log(`taskboard: chat feed restored for ${restored} project(s)`);
+      if (blob.projects !== null && typeof blob.projects === "object") {
+        for (const [projectId, saved] of Object.entries(blob.projects)) {
+          if (saved === null || typeof saved !== "object" || !Array.isArray(saved.items)) continue;
+          const metaId = `legacy-${projectId}`;
+          if (metas.has(metaId)) continue;
+          const items = normItems(saved.items);
+          if (items.length === 0) continue;
+          const clipped = items.slice(-CHAT_FEED_MAX);
+          const seq = clipped.reduce((max, i) => Math.max(max, i.seq), Number(saved.seq) || 0);
+          metas.set(metaId, { id: metaId, projectId, title: "\u5386\u53F2\u4F1A\u8BDD", createdAt: now(), lastActiveAt: now() });
+          feeds.set(metaId, { seq, items: clipped, busy: false });
+          restored += 1;
+        }
+      }
+      if (restored > 0) log(`taskboard: chat sessions restored: ${restored}`);
     } catch (error) {
-      log(`taskboard: chat feed starting empty (${messageOf(error)})`);
+      log(`taskboard: chat sessions starting empty (${messageOf(error)})`);
     }
   }
   function persistNow() {
@@ -1765,31 +1844,165 @@ function createChatAdvisor(deps) {
     writeChain = writeChain.then(async () => {
       await hydrated;
       try {
-        const projects = {};
-        for (const [projectId, f] of feeds) {
-          if (f.items.length > 0) projects[projectId] = { seq: f.seq, items: f.items };
+        const byProject = /* @__PURE__ */ new Map();
+        for (const m of metas.values()) {
+          const list = byProject.get(m.projectId) ?? [];
+          list.push(m);
+          byProject.set(m.projectId, list);
+        }
+        const dropped = /* @__PURE__ */ new Set();
+        for (const [, list] of byProject) {
+          if (list.length <= CHAT_SESSIONS_MAX_PER_PROJECT) continue;
+          const sorted = list.slice().sort((a, b) => a.lastActiveAt.localeCompare(b.lastActiveAt));
+          for (const m of sorted.slice(0, sorted.length - CHAT_SESSIONS_MAX_PER_PROJECT)) dropped.add(m.id);
+        }
+        const sessions = {};
+        for (const [metaId, m] of metas) {
+          if (dropped.has(metaId)) continue;
+          const f = feeds.get(metaId);
+          if (f === void 0 || f.items.length === 0) continue;
+          sessions[metaId] = {
+            projectId: m.projectId,
+            title: m.title,
+            createdAt: m.createdAt,
+            lastActiveAt: m.lastActiveAt,
+            seq: f.seq,
+            items: f.items
+          };
         }
         const target = await fsService.resolve(CHAT_STORE_PATH);
-        await fsService.writeText(target, JSON.stringify({ projects }));
+        await fsService.writeText(target, JSON.stringify({ version: 3, sessions }));
       } catch (error) {
-        logErr(`taskboard: chat feed persist failed ${messageOf(error)}`);
+        logErr(`taskboard: chat persist failed ${messageOf(error)}`);
       }
     });
   }
-  const feedOf = (projectId) => {
-    let f = feeds.get(projectId);
+  const feedOf = (metaId) => {
+    let f = feeds.get(metaId);
     if (f === void 0) {
       f = { seq: 0, items: [], busy: false };
-      feeds.set(projectId, f);
+      feeds.set(metaId, f);
     }
     return f;
   };
-  const push = (projectId, item) => {
-    const f = feedOf(projectId);
+  const push = (metaId, item) => {
+    const f = feedOf(metaId);
     f.items.push({ ...item, seq: ++f.seq });
     if (f.items.length > CHAT_FEED_MAX) f.items.splice(0, f.items.length - CHAT_FEED_MAX);
     dirty = true;
   };
+  const metasOf = (projectId) => [...metas.values()].filter((m) => m.projectId === projectId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const defaultMetaId = (projectId) => {
+    const current = live.get(projectId);
+    if (current !== void 0) return current.metaId;
+    let best = null;
+    for (const m of metas.values()) {
+      if (m.projectId !== projectId) continue;
+      if (best === null || m.lastActiveAt > best.lastActiveAt || m.lastActiveAt === best.lastActiveAt && m.createdAt > best.createdAt) best = m;
+    }
+    return best?.id ?? null;
+  };
+  const touchMeta = (metaId) => {
+    const m = metas.get(metaId);
+    if (m === void 0) return;
+    m.lastActiveAt = now();
+    dirty = true;
+  };
+  function createMeta(projectId) {
+    const title = `\u4F1A\u8BDD ${metasOf(projectId).length + 1}`;
+    const meta = { id: `chatm-${Date.now().toString(36)}-${uuid().slice(0, 8)}`, projectId, title, createdAt: now(), lastActiveAt: now() };
+    metas.set(meta.id, meta);
+    feedOf(meta.id);
+    dirty = true;
+    return meta;
+  }
+  function archiveLive(projectId, exceptMetaId) {
+    const current = live.get(projectId);
+    if (current === void 0 || current.metaId === exceptMetaId) return;
+    live.delete(projectId);
+    if (current.creating !== null) {
+      current.creating.then(() => {
+        try {
+          current.handle.dispose();
+        } catch {
+        }
+      }).catch(() => {
+      });
+      return;
+    }
+    try {
+      current.handle.dispose();
+    } catch (e) {
+      logErr(`taskboard: chat archive dispose failed ${String(e)}`);
+    }
+  }
+  async function ensureLive(projectId, metaId) {
+    const current = live.get(projectId);
+    if (current !== void 0 && current.metaId === metaId) {
+      if (current.creating !== null) await current.creating;
+      return live.get(projectId);
+    }
+    archiveLive(projectId, metaId);
+    const cwd = projectPath(projectId);
+    const project = findProject(store, projectId);
+    const selection = readModelSelection(g);
+    const dshSessionId = `${CHAT_SESSION_PREFIX}${projectId}-${++createSeq}-${uuid().slice(0, 8)}`;
+    const presetId = await presets.resolveWorkerPreset(project.presetId ?? presets.defaultId);
+    const feed = feedOf(metaId);
+    const pending = {
+      metaId,
+      dshSessionId,
+      handle: { dispose() {
+      }, agent: { followup() {
+      } } },
+      creating: null
+    };
+    const creating = (async () => {
+      if (g.agents === void 0) throw Object.assign(new Error("agents service unavailable"), { code: "CHAT_UNAVAILABLE" });
+      if (selection === void 0) throw Object.assign(new Error("no host model selection"), { code: "CHAT_UNAVAILABLE" });
+      const handle = await g.agents.create({
+        sessionId: dshSessionId,
+        meta: { cwd, agentPreset: presetId },
+        agentOptions: { provider: selection.provider, model: selection.model },
+        setup: async (agentCtx) => {
+          try {
+            if (g.agentPresets !== void 0) await g.agentPresets.mount(agentCtx, presetId);
+          } catch (e) {
+            logErr(`taskboard: chat preset mount failed ${messageOf(e)}`);
+          }
+          installModelSelection(agentCtx, { current: selection });
+          composePlanner(agentCtx, {
+            cwd,
+            log,
+            logErr,
+            board: () => renderBoardContext({ store, projectId })
+          });
+        }
+      });
+      linker.attachWorkerSession(dshSessionId, cwd);
+      try {
+        const titleService = g.sessionTitle;
+        const session = handle.agent?.session;
+        if (titleService?.rename !== void 0 && session !== void 0 && session !== null) {
+          titleService.rename(session, `AIDO \u89C4\u5212\u52A9\u624B \xB7 ${project.name}`);
+        }
+      } catch {
+      }
+      log(`taskboard: planner chat session created ${dshSessionId} for project ${project.name} cwd=${cwd} preset=${presetId}`);
+      pending.handle = handle;
+      metaIdByDshSession.set(dshSessionId, metaId);
+      push(metaId, { kind: "notice", text: `AIDO \u89C4\u5212\u52A9\u624B\u5DF2\u5C31\u7EEA \xB7 \u53EA\u7814\u7A76\u4E0D\u6267\u884C \xB7 \u770B\u677F\u6570\u636E\u5DF2\u5B9E\u65F6\u6CE8\u5165 \xB7 \u5DE5\u4F5C\u76EE\u5F55 ${cwd}` });
+      feed.busy = false;
+    })();
+    pending.creating = creating;
+    live.set(projectId, pending);
+    creating.catch(() => {
+      if (live.get(projectId) === pending) live.delete(projectId);
+    });
+    await creating;
+    if (live.get(projectId) === pending) pending.creating = null;
+    return live.get(projectId);
+  }
   function officialCallView(name2, rawArgs) {
     const tools = g.tools;
     if (tools?.get === void 0) return void 0;
@@ -1852,26 +2065,26 @@ function createChatAdvisor(deps) {
       const session = args[0];
       const event = args[1];
       if (session === void 0 || event === void 0 || typeof session.id !== "string") return;
-      const projectId = projectIdBySession.get(session.id);
-      if (projectId === void 0) return;
+      const metaId = metaIdByDshSession.get(session.id);
+      if (metaId === void 0) return;
       const d = payloadOf(event);
       switch (event.type) {
         case "user/message": {
           const text = textOf(d.content);
-          if (text !== "") push(projectId, { kind: "user", text });
+          if (text !== "") push(metaId, { kind: "user", text });
           break;
         }
         case "assistant/chunk": {
           const chunk = d.chunk;
           if (chunk?.type === "text-delta" && typeof chunk.text === "string" && chunk.text !== "") {
-            push(projectId, { kind: "delta", text: chunk.text });
+            push(metaId, { kind: "delta", text: chunk.text });
           }
           break;
         }
         case "assistant/message": {
           const message = d.message;
           const text = textOf(message?.content);
-          if (text !== "") push(projectId, { kind: "assistant", text });
+          if (text !== "") push(metaId, { kind: "assistant", text });
           break;
         }
         case "tool/call": {
@@ -1880,7 +2093,7 @@ function createChatAdvisor(deps) {
           rememberCall(callId, name2, d.arguments);
           const view = officialCallView(name2, d.arguments);
           const title = typeof view?.title === "string" && view.title !== "" ? view.title : name2;
-          push(projectId, view !== void 0 ? { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title, ...typeof view.card === "string" ? { card: view.card } : {} } : { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title });
+          push(metaId, view !== void 0 ? { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title, ...typeof view.card === "string" ? { card: view.card } : {} } : { kind: "tool", name: name2, ...callId !== "" ? { callId } : {}, title });
           break;
         }
         case "tool/result": {
@@ -1891,7 +2104,7 @@ function createChatAdvisor(deps) {
           const block = Array.isArray(d.message?.content) ? d.message.content[0] : void 0;
           const error = block?.isError === true;
           const view = officialResultView(callId, d);
-          push(projectId, {
+          push(metaId, {
             kind: "toolend",
             callId,
             name: call?.name,
@@ -1901,14 +2114,14 @@ function createChatAdvisor(deps) {
           break;
         }
         case "turn/start":
-          feedOf(projectId).busy = true;
+          feedOf(metaId).busy = true;
           dirty = true;
-          push(projectId, { kind: "turn", phase: "start" });
+          push(metaId, { kind: "turn", phase: "start" });
           break;
         case "turn/end":
-          feedOf(projectId).busy = false;
+          feedOf(metaId).busy = false;
           dirty = true;
-          push(projectId, { kind: "turn", phase: "end" });
+          push(metaId, { kind: "turn", phase: "end" });
           break;
         default:
           break;
@@ -1917,109 +2130,69 @@ function createChatAdvisor(deps) {
   } else {
     logErr("taskboard: ctx.on unavailable; AIDO chat will send without streaming feed");
   }
-  async function ensureSession(projectId) {
-    const existing = sessions.get(projectId);
-    if (existing !== void 0) {
-      if (existing.creating !== null) await existing.creating;
-      return sessions.get(projectId);
-    }
-    const cwd = projectPath(projectId);
-    const project = findProject(store, projectId);
-    const selection = readModelSelection(g);
-    const sessionId = `${CHAT_SESSION_PREFIX}${projectId}-${++createSeq}-${uuid().slice(0, 8)}`;
-    const presetId = await presets.resolveWorkerPreset(project.presetId ?? presets.defaultId);
-    const feed = feedOf(projectId);
-    const pending = {
-      projectId,
-      sessionId,
-      handle: { dispose() {
-      }, agent: { followup() {
-      } } },
-      creating: null
-    };
-    const creating = (async () => {
-      if (g.agents === void 0) throw Object.assign(new Error("agents service unavailable"), { code: "CHAT_UNAVAILABLE" });
-      if (selection === void 0) throw Object.assign(new Error("no host model selection"), { code: "CHAT_UNAVAILABLE" });
-      const handle = await g.agents.create({
-        sessionId,
-        meta: { cwd, agentPreset: presetId },
-        agentOptions: { provider: selection.provider, model: selection.model },
-        setup: async (agentCtx) => {
-          try {
-            if (g.agentPresets !== void 0) await g.agentPresets.mount(agentCtx, presetId);
-          } catch (e) {
-            logErr(`taskboard: chat preset mount failed ${messageOf(e)}`);
-          }
-          installModelSelection(agentCtx, { current: selection });
-          composePlanner(agentCtx, { cwd, log, logErr });
-        }
-      });
-      linker.attachWorkerSession(sessionId, cwd);
-      try {
-        const titleService = g.sessionTitle;
-        const session = handle.agent?.session;
-        if (titleService?.rename !== void 0 && session !== void 0 && session !== null) {
-          titleService.rename(session, `AIDO \u89C4\u5212\u52A9\u624B \xB7 ${project.name}`);
-        }
-      } catch {
-      }
-      log(`taskboard: planner chat session created ${sessionId} for project ${project.name} cwd=${cwd} preset=${presetId}`);
-      pending.handle = handle;
-      projectIdBySession.set(sessionId, projectId);
-      push(projectId, { kind: "notice", text: `AIDO \u89C4\u5212\u52A9\u624B\u5DF2\u5C31\u7EEA \xB7 \u53EA\u7814\u7A76\u4E0D\u6267\u884C \xB7 \u5DE5\u4F5C\u76EE\u5F55 ${cwd}` });
-      feed.busy = false;
-    })();
-    pending.creating = creating;
-    sessions.set(projectId, pending);
-    creating.catch(() => {
-      if (sessions.get(projectId) === pending) sessions.delete(projectId);
-    });
-    await creating;
-    if (sessions.get(projectId) === pending) pending.creating = null;
-    return sessions.get(projectId);
-  }
   return {
-    /** 会话忙闲与就绪状态（client 打开面板时问询） */
+    /** 会话列表 + 默认查看会话 + 忙闲（client 打开面板时问询） */
     status(args) {
       const projectId = typeof args.projectId === "string" ? args.projectId : "";
-      const chat = sessions.get(projectId);
-      const f = feeds.get(projectId);
+      const viewId = defaultMetaId(projectId);
+      const current = live.get(projectId);
       return {
-        ready: chat !== void 0,
-        busy: f?.busy === true,
-        sessionId: chat?.sessionId ?? null
+        ready: current !== void 0,
+        busy: viewId !== null && feeds.get(viewId)?.busy === true,
+        sessionId: viewId,
+        sessions: metasOf(projectId).map((m) => ({
+          id: m.id,
+          title: m.title,
+          createdAt: m.createdAt,
+          lastActiveAt: m.lastActiveAt,
+          live: current?.metaId === m.id
+        }))
       };
     },
-    /** 发送一条人类消息（懒创建会话；返回前消息已进入会话 inbox） */
+    /** 新建会话：归档旧活 Agent（feed 保留回看），创建元会话 + 活 Agent 并设为当前查看 */
+    async new(args) {
+      const projectId = typeof args.projectId === "string" ? args.projectId : "";
+      if (projectId === "") throw Object.assign(new Error("projectId required"), { code: "TASK_INVALID_INPUT" });
+      findProject(store, projectId);
+      const meta = createMeta(projectId);
+      await ensureLive(projectId, meta.id);
+      return { ok: true, sessionId: meta.id };
+    },
+    /** 发送一条人类消息（sessionId 缺省 = 最近活跃会话；都没有则懒创建「会话 1」；归档会话自动复活） */
     async send(args) {
       const projectId = typeof args.projectId === "string" ? args.projectId : "";
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (projectId === "") throw Object.assign(new Error("projectId required"), { code: "TASK_INVALID_INPUT" });
       if (text === "") throw Object.assign(new Error("text required"), { code: "TASK_INVALID_INPUT" });
       findProject(store, projectId);
-      const chat = await ensureSession(projectId);
+      let metaId = typeof args.sessionId === "string" && metas.has(args.sessionId) ? args.sessionId : defaultMetaId(projectId);
+      if (metaId === null) metaId = createMeta(projectId).id;
+      touchMeta(metaId);
+      const chat = await ensureLive(projectId, metaId);
       chat.handle.agent.followup({
         id: uuid(),
         role: "user",
         content: [{ type: "text", text }],
         source: { kind: "user" }
       });
-      return { ok: true, sessionId: chat.sessionId };
+      return { ok: true, sessionId: metaId };
     },
-    /** 增量拉取 feed（client 每 ~1.2s 轮询一次） */
+    /** 增量拉取 feed（client 每 ~1.2s 轮询当前查看的会话；sessionId 缺省 = 最近活跃会话） */
     poll(args) {
       const projectId = typeof args.projectId === "string" ? args.projectId : "";
       const since = typeof args.since === "number" && Number.isFinite(args.since) ? args.since : 0;
-      const f = feeds.get(projectId);
+      const requested = typeof args.sessionId === "string" && metas.has(args.sessionId) ? args.sessionId : null;
+      const metaId = requested ?? (projectId !== "" ? defaultMetaId(projectId) : null);
+      const f = metaId !== null ? feeds.get(metaId) : void 0;
       return {
         items: f !== void 0 ? f.items.filter((i) => i.seq > since) : [],
         busy: f?.busy === true
       };
     },
-    /** 打断当前回合（人类点「停止」） */
+    /** 打断当前回合（人类点「停止」；只打断当前项目的活 Agent） */
     cancel(args) {
       const projectId = typeof args.projectId === "string" ? args.projectId : "";
-      const chat = sessions.get(projectId);
+      const chat = live.get(projectId);
       if (chat === void 0) return { ok: false };
       try {
         chat.handle.agent.cancel?.({ kind: "user" });
@@ -2029,7 +2202,7 @@ function createChatAdvisor(deps) {
         return { ok: false };
       }
     },
-    /** 周期落盘扫描：自上次写入以来 feed 有变化才写（叠住 delta 突发） */
+    /** 周期落盘扫描：自上次写入以来有变化才写（叠住 delta 突发） */
     saveTick() {
       if (!dirty) return;
       persistNow();
@@ -2037,7 +2210,7 @@ function createChatAdvisor(deps) {
     /** 插件停止时回收全部对话会话（含仍在创建中的：等落定后 dispose 同一条目）；回收前冲洗落盘 */
     disposeAll() {
       if (dirty) persistNow();
-      for (const chat of sessions.values()) {
+      for (const chat of live.values()) {
         if (chat.creating !== null) {
           chat.creating.then(() => {
             try {
@@ -2054,8 +2227,8 @@ function createChatAdvisor(deps) {
           logErr(`taskboard: chat dispose failed ${String(e)}`);
         }
       }
-      sessions.clear();
-      projectIdBySession.clear();
+      live.clear();
+      metaIdByDshSession.clear();
       recentCalls.clear();
     }
   };

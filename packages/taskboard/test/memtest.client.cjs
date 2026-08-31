@@ -4,7 +4,9 @@
  * 加载真实构建产物 .dsh-plugin/client.js，mock /taskboard-rpc，
  * 断言：入口按钮 / 看板渲染 / 列折叠 / Markdown / 详情抽屉 / CAS RPC / 新建弹窗 / Esc 分层 /
  *       草稿记录（DSH-19：评论按任务、新建按项目/子任务上下文，关闭不丢、成功即清）/
- *       AIDO 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）。
+ *       AIDO 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）/
+ *       左右布局（DSH-25 返工：左栏=分类/助手二选一面板切换 + 拖拽调宽记忆、右栏=详情流内列；
+ *       DSH-22 的 z 轴层叠特例已删）。
  * 全程进程内完成，不需要真实浏览器。
  *
  * 测试依赖（react / react-dom / jsdom）刻意不入仓库主依赖（官方 bundle 包从简）：
@@ -135,9 +137,14 @@ const snapshotData = {
 // DSH-20：AIDO 对话面板的 host feed double（含官方工具标题 / toolend 配对 / 回落工具名）
 const chatState = {
   pollCalls: 0,
+  newCalls: 0,
   busy: false,
+  sessions: [
+    { id: 'sess-1', title: '会话 1', createdAt: '', lastActiveAt: '2026-08-31T00:02:00.000Z', live: true },
+    { id: 'sess-0', title: '历史会话', createdAt: '', lastActiveAt: '2026-08-31T00:01:00.000Z', live: false },
+  ],
   feed: [
-    { seq: 1, kind: 'notice', text: 'AIDO 规划助手已就绪 · 只研究不执行 · 工作目录 /tmp/dsh' },
+    { seq: 1, kind: 'notice', text: 'AIDO 规划助手已就绪 · 只研究不执行 · 看板数据已实时注入 · 工作目录 /tmp/dsh' },
     { seq: 2, kind: 'user', text: '看看这个项目是做什么的' },
     { seq: 3, kind: 'delta', text: '它在' },
     { seq: 4, kind: 'delta', text: '做插件。' },
@@ -182,16 +189,35 @@ function rpcHandle(body) {
     case 'taskboard.category.delete': return { ok: true, data: { categories: [], unassigned: 0 } }
     case 'taskboard.automation.set': return { ok: true, data: { enabled: body.args.enabled === true, active: 0, ended: [] } }
     case 'taskboard.project.preset': return { ok: true, data: { projectId: body.args.projectId, presetId: body.args.presetId } }
-    // DSH-20：AIDO 对话面板（ChatPanel）
-    case 'chat.status': return { ok: true, data: { ready: true, busy: chatState.busy, sessionId: 'aido-chat-ws-1-1-deadbeef' } }
+    // DSH-20：AIDO 对话面板（ChatPanel）——会话列表（按项目多会话）
+    case 'chat.status': {
+      return { ok: true, data: {
+        ready: chatState.sessions.some((s) => s.live),
+        busy: chatState.busy,
+        sessionId: chatState.sessions.slice().sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt))[0]?.id ?? null,
+        sessions: chatState.sessions,
+      } }
+    }
+    case 'chat.new': {
+      chatState.newCount = (chatState.newCount ?? 0) + 1
+      const id = `sess-${1 + chatState.newCount}` // 新会话从 sess-2 起编（sess-0 历史 / sess-1 当前）
+      for (const s of chatState.sessions) s.live = false
+      chatState.sessions.push({ id, title: `会话 ${chatState.sessions.length}`, createdAt: '', lastActiveAt: new Date().toISOString(), live: true })
+      chatState.newCalls++
+      return { ok: true, data: { ok: true, sessionId: id } }
+    }
     case 'chat.poll': {
       chatState.pollCalls++
       const since = typeof body.args.since === 'number' ? body.args.since : 0
+      // 只有「会话 1」有历史 feed；其他会话（新开的/空的）返回空
+      if (body.args.sessionId !== undefined && body.args.sessionId !== 'sess-1') {
+        return { ok: true, data: { items: [], busy: false } }
+      }
       return { ok: true, data: { items: chatState.feed.filter((i) => i.seq > since), busy: chatState.busy } }
     }
     case 'chat.send': {
       chatState.feed.push({ seq: chatState.feed.length + 1, kind: 'user', text: body.args.text })
-      return { ok: true, data: { ok: true, sessionId: 'aido-chat-ws-1-1-deadbeef' } }
+      return { ok: true, data: { ok: true, sessionId: body.args.sessionId ?? 'sess-1' } }
     }
     case 'chat.cancel': return { ok: true, data: { ok: true } }
     // DSH-15：会话查看层
@@ -250,12 +276,14 @@ const ctx = {
 const plugin = loaded['@vlln/dsh-plugin-taskboard']
 plugin.apply(ctx)
 const containers = new Map()
+const containerEls = new Map()
 for (const [id, slot] of registered) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = reactDomClient.createRoot(container)
   root.render(slot.component())
   containers.set(id, root)
+  containerEls.set(id, container)
 }
 
 // ---------- helpers ----------
@@ -288,6 +316,8 @@ function pressEscape() {
 function pressEscapeOn(el) {
   el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
 }
+/** DSH-25 返工：左栏「分类 | 助手」面板切换 tab（按文案定位） */
+const leftTab = (label) => [...document.querySelectorAll('.tb-left-tab')].find((b) => b.textContent === label)
 const results = []
 function check(name, cond) {
   results.push({ name, ok: Boolean(cond) })
@@ -295,6 +325,17 @@ function check(name, cond) {
 }
 function rpc(name) {
   return rpcCalls.filter((c) => c.method === name)
+}
+/** DSH-24：卸载全部插件组件再重挂（jsdom localStorage 保留）——等价于刷新浏览器后页面重载 */
+async function remountAll() {
+  for (const [, root] of containers) root.unmount()
+  await sleep(50)
+  for (const [id, slot] of registered) {
+    const root = reactDomClient.createRoot(containerEls.get(id))
+    root.render(slot.component())
+    containers.set(id, root)
+  }
+  await sleep(50)
 }
 
 // ---------- 6. assertions ----------
@@ -336,7 +377,49 @@ function rpc(name) {
   await waitFor(() => document.querySelector('.tb-detail .tb-md strong'), 'md strong')
   check('描述 Markdown 渲染 **加粗** → <strong>', document.querySelector('.tb-detail .tb-md strong').textContent === '加粗')
   check('行内代码渲染为 <code>', document.querySelector('.tb-detail .tb-md code.tb-md-code') !== null)
-  check('人工权威操作区 + 批准按钮', text('.tb-sec').includes('人工权威操作') && all('.tb-act button').some((b) => b.textContent === '批准 → 待认领'))
+  check('人工权威操作区 + 批准按钮（DSH-23 固定头内，不在滚动区）', all('.tb-act button').some((b) => b.textContent === '批准 → 待认领')
+    && document.querySelector('.tb-dh .tb-act') !== null && document.querySelector('.tb-db .tb-dops') === null)
+  // DSH-23：固定头 6 行布局——行1 编号+时间两端对齐
+  check('DSH-23 头部行1：编号·版本与创建/更新时间同一行（key 左、时间右）', (() => {
+    const row = document.querySelector('.tb-dh .tb-dtop')
+    if (row === null) return false
+    const kids = [...row.children]
+    return kids.length === 2 && kids[0].classList.contains('tb-key') && kids[0].textContent.includes('DSH-1 · 版本')
+      && kids[1].classList.contains('tb-ml') && kids[1].textContent.includes('创建') && kids[1].textContent.includes('更新')
+  })())
+  // DSH-23 二次返工：字段区 2×2 网格——行 A 分类+主任务（第一列 分类、第二列 主任务）
+  check('DSH-23 头部行A：分类与主任务同一行两列', (() => {
+    const row = all('.tb-dh .tb-drow').find((el) => el.children.length === 2)
+    return row !== undefined && row.children[0].textContent.includes('分类') && row.children[1].textContent.includes('主任务')
+  })())
+  // DSH-23 二次返工：行 B 模式+会话——DSH-1 无会话时模式独占行
+  check('DSH-23 头部行B：无会话时模式独占一行（DSH-1）', (() => {
+    const row = all('.tb-dh .tb-drow').find((el) => el.children.length === 1)
+    return row !== undefined && row.children[0].textContent.includes('模式') && !row.textContent.includes('会话')
+  })())
+  // DSH-23：行6 固定操作条——.tb-dh 内、.tb-db 之前的兄弟结构，滚动区外常驻
+  check('DSH-23 操作条：位于 .tb-dh 内且 .tb-db 之前（滚动区外兄弟节点）', (() => {
+    const detail = document.querySelector('.tb-detail')
+    const dh = detail?.querySelector('.tb-dh')
+    const db = detail?.querySelector('.tb-db')
+    const ops = detail?.querySelector('.tb-dops')
+    return dh != null && db != null && ops != null && dh.contains(ops) && dh.nextElementSibling === db && !db.contains(ops)
+  })())
+  check('DSH-23 操作条：人工权威操作 + 编辑/删除按钮齐全且分组带 title 提示', (() => {
+    const labels = all('.tb-dops button').map((b) => b.textContent)
+    const groups = all('.tb-dops .tb-act')
+    return labels.includes('批准 → 待认领') && labels.some((t) => t.includes('编辑信息')) && labels.some((t) => t.includes('删除任务'))
+      && groups.length === 2 && (groups[0].getAttribute('title') || '').includes('人工权威操作')
+      && (groups[1].getAttribute('title') || '').includes('任务管理')
+  })())
+  check('DSH-23：滚动区不再重复人工权威操作/任务管理节标题', !text('.tb-db .tb-sec').includes('人工权威操作') && !text('.tb-db .tb-sec').includes('任务管理'))
+  // DSH-23 返工：评论框为 .tb-db 的兄弟节点——详情列 flex 列底常驻，不随内容滚动
+  check('DSH-23 返工：评论框固定详情列底部（.tb-db 兄弟节点，滚动区外）', (() => {
+    const detail = document.querySelector('.tb-detail')
+    const db = detail?.querySelector('.tb-db')
+    const cmt = detail?.querySelector('.tb-cmtwrap')
+    return db != null && cmt != null && !db.contains(cmt) && db.nextElementSibling === cmt
+  })())
   check('评论列表渲染', text('.tb-cm').includes('human:web-client') && text('.tb-cm').includes('请尽快处理'))
 
   // DSH-14：抽屉关联任务区（DSH-1 是主任务：无主任务 + 3 个子任务，其中 2 个未完成依赖）+ 双向链接导航
@@ -531,6 +614,38 @@ function rpc(name) {
   await waitFor(() => text('.tb-dh').includes('DSH-3 · 版本'), 'DSH-3 drawer')
   await waitFor(() => all('.tb-dcat .tb-cp').some((el) => el.textContent === '运行中'), 'running chip')
   check('会话行显示「运行中」状态', all('.tb-dcat .tb-cp').some((el) => el.textContent === '运行中'))
+  // DSH-23 二次返工：行 B 模式+会话同行（有会话时，DSH-3）
+  check('DSH-23 头部行B：模式与会话控件同行（有会话时）', (() => {
+    const row = all('.tb-dh .tb-drow').find((el) => el.textContent.includes('查看会话'))
+    return row !== undefined && row.children.length === 2
+      && row.children[0].textContent.includes('模式') && row.children[1].textContent.includes('会话')
+  })())
+  // DSH-23 返工4：会话格只留「查看会话」按钮 + 运行状态 chip，不再展示会话 id（sess-* 不出现）
+  check('DSH-23 返工4：会话格无会话 id 文本（仅 查看会话 + 状态 chip）', (() => {
+    const cell = document.querySelector('.tb-detail .tb-dsess')
+    return cell !== null && cell.querySelector('.tb-sub') === null
+      && !cell.textContent.includes('sess-')
+      && [...cell.querySelectorAll('button')].some((b) => b.textContent === '查看会话')
+      && cell.querySelector('.tb-cp') !== null
+  })())
+  // DSH-23 二次返工：2×2 网格同列位——第一列 分类/模式、第二列 主任务/会话；
+  // 列对齐由固定两列 grid 保证（.tb-dsess 兜底会话独占行 B 时归位第二列）
+  check('DSH-23 返工2：2×2 网格同列位（第一列 分类/模式、第二列 主任务/会话）', (() => {
+    const rows = all('.tb-dh .tb-drow').filter((el) => el.children.length === 2)
+    return rows.length === 2
+      && rows[0].children[0].textContent.includes('分类') && rows[1].children[0].textContent.includes('模式')
+      && rows[0].children[1].textContent.includes('主任务') && rows[1].children[1].textContent.includes('会话')
+      && document.querySelector('.tb-detail .tb-dsess') !== null
+  })())
+  // DSH-23 三次返工根因修复：字段行必须是 grid——此前 flex-wrap+50% 基准在真实浏览器里
+  // 按「基准尺寸」贪心换行（50%+50%+列间距 > 行宽 → 每项各占一行再 grow 拉满），
+  // jsdom 不算布局抓不到，这里用 getComputedStyle 的级联解析直接锁死 display:grid
+  check('DSH-23 返工3：字段行 computed display=grid（确定性两列并排）', (() => {
+    const row = document.querySelector('.tb-dh .tb-drow')
+    const ops = document.querySelector('.tb-detail .tb-dops')
+    return row !== null && getComputedStyle(row).display === 'grid'
+      && ops !== null && getComputedStyle(ops).display === 'flex'
+  })())
   click(all('.tb-dcat button').find((b) => b.textContent === '查看会话'))
   await waitFor(() => openedSessions.includes('sess-1'), 'open sess-1')
   await waitFor(() => document.querySelector('.tb-panel') === null, 'board closed after open')
@@ -588,11 +703,11 @@ function rpc(name) {
   check('旧形状详情响应：Esc 正常关闭抽屉', document.querySelector('.tb-detail') === null && document.querySelector('.tb-panel') !== null)
 
   // DSH-20：AIDO 对话面板（ChatPanel）——官方工具标题 / toolend 状态 / 发送 / 关闭重开回放
-  click(all('.tb-head button').find((b) => b.textContent === '○ 对话'))
+  click(leftTab('助手'))
   await waitFor(() => document.querySelector('.tbcc'), 'chat panel open')
   await waitFor(() => text('.tbcc-bubble') === '看看这个项目是做什么的', 'user bubble')
-  check('chat：面板定位为规划助手（标题 + 就绪通知只研究不执行）', text('.tbcc-title').includes('规划助手')
-    && all('.tbcc-notice').some((el) => el.textContent.includes('只研究不执行')))
+  check('chat：面板定位为规划助手（标题 + 就绪通知只研究不执行/看板注入）', text('.tbcc-title').includes('规划助手')
+    && all('.tbcc-notice').some((el) => el.textContent.includes('只研究不执行') && el.textContent.includes('实时注入')))
   check('chat：人类消息右对齐气泡非空（修复前空事件读法渲染空泡）', text('.tbcc-bubble') === '看看这个项目是做什么的')
   check('chat：助手消息 Markdown 渲染', text('.tbcc-assistant').includes('DSH 插件仓库') && document.querySelector('.tbcc-assistant strong') !== null)
   const toolTitles = all('.tbcc-toolRow .tbcc-toolTitle').map((el) => el.textContent)
@@ -608,10 +723,10 @@ function rpc(name) {
   await waitFor(() => all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'), 'sent bubble echoed')
   check('chat：发送后消息经 feed 回显为气泡', all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'))
   // 关闭 → 重开：面板从 since=0 全量回放 host feed，历史不丢（DSH-20 问题 2 的进程内回归口）
-  click(all('.tb-head button').find((b) => b.textContent === '● 对话：开'))
+  click(leftTab('分类'))
   await waitFor(() => document.querySelector('.tbcc') === null, 'chat panel closed')
-  check('chat：面板可收起', document.querySelector('.tbcc') === null)
-  click(all('.tb-head button').find((b) => b.textContent === '○ 对话'))
+  check('chat：面板可收起（切回分类 tab）', document.querySelector('.tbcc') === null)
+  click(leftTab('助手'))
   await waitFor(() => text('.tbcc-bubble').includes('看看这个项目是做什么的'), 'history replayed after reopen')
   check('chat：重开面板历史完整回放（气泡/工具官方标题仍在）', all('.tbcc-toolRow .tbcc-toolTitle').some((el) => el.textContent === 'ls -la /tmp/dsh')
     && all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'))
@@ -621,8 +736,286 @@ function rpc(name) {
   check('chat：变成任务把助手回复预填进新建弹窗', document.querySelector('.tb-form input').value.includes('DSH 插件仓库'))
   pressEscapeOn(document.body)
   await waitFor(() => document.querySelector('.tb-form') === null, 'create modal closed after compose')
-  click(all('.tb-head button').find((b) => b.textContent === '● 对话：开'))
+
+  // DSH-20 会话列表：头部下拉（历史会话可切换）+ ＋ 新建 AI 助手会话
+  const sessSel = () => document.querySelector('.tbcc-sessSel')
+  check('chat：会话列表下拉渲染（会话 1 + 历史会话）', sessSel() !== null
+    && all('.tbcc-sessSel option').some((o) => o.textContent === '会话 1 · 进行中')
+    && all('.tbcc-sessSel option').some((o) => o.textContent === '历史会话')
+    && sessSel().value === 'sess-1')
+  // ＋ 新建：host 返回新会话 id → 当前查看切换、行视图清空
+  click(document.querySelector('.tbcc-sessNew'))
+  await waitFor(() => rpc('chat.new').length === 1, 'chat.new rpc')
+  await waitFor(() => sessSel().value === 'sess-2', 'view switched to new session')
+  check('chat：新建会话后视图切到新会话且行视图清空', sessSel().value === 'sess-2'
+    && all('.tbcc-sessSel option').some((o) => o.textContent === '会话 2 · 进行中'))
+  // 切换到历史会话：poll 带 sessionId，回放该会话（空 → hero）
+  document.querySelector('.tbcc-sessSel').value = 'sess-0'
+  document.querySelector('.tbcc-sessSel').dispatchEvent(new Event('change', { bubbles: true }))
+  await waitFor(() => rpc('chat.poll').some((c) => c.args.sessionId === 'sess-0'), 'poll switched to sess-0')
+  await waitFor(() => document.querySelector('.tbcc-hero') !== null, 'history session empty view')
+  check('chat：切换到历史会话后 poll 带 sessionId 且行视图重置', document.querySelector('.tbcc-hero') !== null)
+  // 切回会话 1：历史回放仍在（关闭重开/切换会话都不丢）
+  document.querySelector('.tbcc-sessSel').value = 'sess-1'
+  document.querySelector('.tbcc-sessSel').dispatchEvent(new Event('change', { bubbles: true }))
+  await waitFor(() => rpc('chat.poll').some((c) => c.args.sessionId === 'sess-1' && c.args.since === 0), 'poll back to sess-1')
+  await waitFor(() => all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'), 'sess-1 history replayed after switch back')
+  check('chat：切回会话 1 历史完整回放', all('.tbcc-bubble').some((el) => el.textContent === '再讲讲 taskboard'))
+  click(leftTab('分类'))
   await waitFor(() => document.querySelector('.tbcc') === null, 'chat panel closed at end')
+
+  // ---- DSH-25 返工：左右布局——左栏「分类 | 助手」二选一面板切换（切换在原分类标题位置）+ 右栏（只剩详情）----
+  // 注：jsdom 无 PointerEvent/setPointerCapture，用 MouseEvent 按 type 派发（React 按 type 委派，等效）
+  click(leftTab('助手'))
+  await waitFor(() => document.querySelector('.tbcc'), 'chat reopen for dsh25')
+  check('布局：左栏默认宽 460px（受控）', document.querySelector('.tb-left').style.width === '460px')
+  // 切换行占原分类标题位置；CategorySidebar 自带标题行已移除（避免「分类」文字重复）
+  check('布局：切换行在左栏顶部原分类标题位置（分类/助手两枚 tab，无 .tb-side-h 残留）', (() => {
+    const tabs = [...document.querySelectorAll('.tb-left-tabs .tb-left-tab')].map((b) => b.textContent)
+    const kids = [...document.querySelector('.tb-left').children].map((el) => el.className)
+    return tabs.join(',') === '分类,助手' && kids[0].includes('tb-left-tabs')
+      && document.querySelector('.tb-side-h') === null
+  })())
+  check('布局：助手 tab 点亮且面板二选一（分类面板让位、不堆叠）', (() => {
+    const chatTab = [...document.querySelectorAll('.tb-left-tab')].find((b) => b.textContent === '助手')
+    return chatTab.className.includes('on') && document.querySelector('.tb-left > .tbcc') !== null
+      && document.querySelector('.tb-left > .tb-side') === null
+  })())
+  // 样式回归：DSH-22 的 z 轴层叠特例已删——详情/对话都是流内列，无 absolute 层叠残留
+  const styleText = [...document.querySelectorAll('style[data-plugin]')].map((s) => s.textContent).join('')
+  check('布局：.tb-right 的 z 轴层叠特例已删除（无 absolute 层叠残留）',
+    !styleText.includes('.tb-right>.tb-detail') && !styleText.includes('.tb-right>.tbcc'))
+  check('布局：对话为左栏流内列（flex:1 占剩余高度，无 absolute）',
+    styleText.includes('.tbcc{flex:1;min-height:0;') && !styleText.includes('.tbcc{position:absolute'))
+  check('布局：详情为右栏流内列（position:relative 铺满容器）',
+    styleText.includes('.tb-detail{position:relative;flex:1;') && !styleText.includes('.tb-detail{position:absolute'))
+  check('布局：上下堆叠比例规则已删（tb-withchat / .tb-side-h 均不存在），切换行样式落地',
+    !styleText.includes('tb-withchat') && !styleText.includes('.tb-side-h{')
+    && styleText.includes('.tb-left-tabs{') && styleText.includes('.tb-left-tab.on{'))
+  check('对话：保留不透明底色（bg-base，透底是 DSH-22 验收打回的真实缺陷）',
+    styleText.includes('.tbcc{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base)'))
+  check('布局：.tb-dwide 与全屏详情加宽特例已删除', !styleText.includes('tb-dwide') && !styleText.includes('.tb-panel.tb-full .tb-detail'))
+  // DSH-23：顶部紧凑化样式落地（.tb-dh padding 收紧、操作按钮 28px 高、固定操作条样式存在）
+  check('布局：DSH-23 紧凑样式落地（.tb-dh 10px 12px、操作按钮 28px、.tb-dops 操作条）',
+    styleText.includes('.tb-dh{padding:10px 12px') && styleText.includes('height:28px;padding:0 12px')
+    && styleText.includes('.tb-dops{') && styleText.includes('.tb-dops-sep{'))
+  // DSH-23 返工样式：字段行固定两列 grid（列对齐确定性来源）+ 评论框钉底（flex:none + 顶部分隔线）
+  check('布局：DSH-23 返工样式落地（字段行 grid 两列、.tb-cmtwrap 钉底）',
+    styleText.includes('.tb-drow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)')
+    && styleText.includes('.tb-drow .tb-dsess{grid-column:2') && styleText.includes('.tb-cmtwrap{flex:none'))
+  // 返工第 3 点：对话右上角 ✕（与详情同款 tb-x，位于会话新建按钮之后）
+  check('对话：头部右上角有 ✕ 关闭按钮（tb-x，会话新建按钮之后）', (() => {
+    const kids = [...document.querySelector('.tbcc-head').children]
+    const xIdx = kids.findIndex((el) => el.classList.contains('tb-x'))
+    const newIdx = kids.findIndex((el) => el.classList.contains('tbcc-sessNew'))
+    return xIdx > newIdx && kids[xIdx].textContent === '✕'
+  })())
+  // 结构：tb-layout = 左栏 | 看板（对话开、详情关——右栏整体不存在）
+  check('布局：tb-layout 子元素 = 左栏+看板（对话开、详情关时无右栏）', (() => {
+    const kids = [...document.querySelector('.tb-layout').children].map((el) => el.className)
+    return kids.length === 2 && kids[0].includes('tb-left') && kids[1].includes('tb-main')
+      && document.querySelector('.tb-right') === null
+  })())
+  // 左栏内部：切换行 + 助手面板 + 右缘分隔条（面板互斥独占，不再上下堆叠）
+  check('布局：左栏内为 切换行+助手面板+右缘分隔条（面板互斥独占）', (() => {
+    const kids = [...document.querySelector('.tb-left').children].map((el) => el.className)
+    return kids.length === 3 && kids[0].includes('tb-left-tabs') && kids[1].includes('tbcc') && kids[2].includes('tb-split')
+  })())
+  // 面板吃掉切换行以下全部高度（级联解析后的 flex 长手属性断言；jsdom 不算布局，声明值即计算值）
+  check('布局：助手面板吃掉切换行以下全部高度（flexGrow=1）',
+    getComputedStyle(document.querySelector('.tbcc')).flexGrow === '1')
+  // 打开任务详情 → 右栏只剩详情（流内列），左栏结构不受影响
+  click(all('.tb-card').find((el) => el.textContent.includes('DSH-1')))
+  await waitFor(() => document.querySelector('.tb-detail'), 'detail open for dsh25')
+  check('布局：tb-layout 子元素 = 左栏|看板|分隔条|详情列（详情开）', (() => {
+    const kids = [...document.querySelector('.tb-layout').children].map((el) => el.className)
+    return kids.length === 4 && kids[0].includes('tb-left') && kids[1].includes('tb-main')
+      && kids[2].includes('tb-split') && kids[3].includes('tb-right')
+  })())
+  check('布局：详情列只剩详情（无对话层、无层叠）', [...document.querySelector('.tb-right').children].length === 1
+    && document.querySelector('.tb-right > .tb-detail') !== null)
+  check('布局：对话留在左栏、详情独占右栏（不共容器）',
+    document.querySelector('.tb-left > .tbcc') !== null && document.querySelector('.tb-right > .tbcc') === null)
+  /** 横向拖拽分隔条：pointerdown/move/up 三连（dx 向右为正） */
+  function drag(el, dx) {
+    const x0 = 300
+    el.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: x0 }))
+    if (dx !== 0) el.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: x0 + dx }))
+    el.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: x0 + dx }))
+  }
+  // 左栏分隔条钉在其右缘（.tb-left 内、absolute）；右栏分隔条是 tb-layout 直接子级（详情开时才挂载）
+  const leftSplit = () => document.querySelector('.tb-left > .tb-split')
+  const rightSplit = () => document.querySelector('.tb-layout > .tb-split')
+  // 左栏宽：向右拖加宽 → clamp 上限 720；向左拖收窄 → clamp 下限 320
+  drag(leftSplit(), 3000)
+  await waitFor(() => document.querySelector('.tb-left').style.width === '720px', 'left width clamp max')
+  check('拖拽：左栏向右拖加宽并 clamp 到 720px', document.querySelector('.tb-left').style.width === '720px')
+  check('宽度记忆：左栏宽 720 已落 localStorage（tb:width:left）', localStorage.getItem('tb:width:left') === '720')
+  drag(leftSplit(), -3000)
+  await waitFor(() => document.querySelector('.tb-left').style.width === '320px', 'left width clamp min')
+  check('拖拽：左栏向左拖收窄并 clamp 到 320px', document.querySelector('.tb-left').style.width === '320px')
+  // 拖拽中的防选中与松手恢复（顺带验证 320 → 340 小步实时生效）
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 300 }))
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 320 }))
+  check('拖拽中 body.user-select:none 防选中文本', document.body.style.userSelect === 'none')
+  await waitFor(() => document.querySelector('.tb-left').style.width === '340px', 'left small drag applied')
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 320 }))
+  check('松手后 user-select 恢复且左栏宽保持', document.body.style.userSelect === '' && document.querySelector('.tb-left').style.width === '340px')
+  // 双击重置默认 460
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+  await waitFor(() => document.querySelector('.tb-left').style.width === '460px', 'left reset by dblclick')
+  check('双击分隔条：左栏重置默认宽 460px', document.querySelector('.tb-left').style.width === '460px')
+  check('双击重置同步 localStorage', localStorage.getItem('tb:width:left') === '460')
+  // 悬空/跳动修复：move/up 不落在分隔条元素上（指针离区/捕获失效）也持续跟随；
+  // 尺寸按「按下点绝对位移」换算——460+100=560 一步到位；向右为加宽（与右栏分隔条方向相反）
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 300 }))
+  document.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 400 }))
+  await waitFor(() => document.querySelector('.tb-left').style.width === '560px', 'left window fallback move applied')
+  document.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 400 }))
+  check('拖拽：左栏指针离区仍跟手（绝对位移+window 兜底）且松手收尾', document.querySelector('.tb-left').style.width === '560px' && document.body.style.userSelect === '')
+  leftSplit().dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+  await waitFor(() => document.querySelector('.tb-left').style.width === '460px', 'left reset after fallback drag')
+  // 右栏=详情列：向左拖加宽（语义沿用 DSH-22），clamp/双击重置/宽度记忆不回归
+  check('布局：详情列默认宽 460px（tb:width:right 存量记忆沿用）', document.querySelector('.tb-right').style.width === '460px')
+  drag(rightSplit(), -3000)
+  await waitFor(() => document.querySelector('.tb-right').style.width === '720px', 'right width clamp max')
+  check('拖拽：详情列向左拖加宽并 clamp 到 720px', document.querySelector('.tb-right').style.width === '720px')
+  drag(rightSplit(), 3000)
+  await waitFor(() => document.querySelector('.tb-right').style.width === '320px', 'right width clamp min')
+  check('拖拽：详情列向右拖收窄并 clamp 到 320px', document.querySelector('.tb-right').style.width === '320px')
+  rightSplit().dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+  await waitFor(() => document.querySelector('.tb-right').style.width === '460px', 'right reset by dblclick')
+  check('双击分隔条：详情列重置默认宽 460px', document.querySelector('.tb-right').style.width === '460px')
+  // 尺寸记忆：改左栏宽 → 关板重开保持（state 即时保留，localStorage 兜底页面刷新）
+  drag(leftSplit(), 60)
+  await waitFor(() => document.querySelector('.tb-left').style.width === '520px', 'left width memory set')
+  check('宽度记忆：左栏 520 已落 localStorage', localStorage.getItem('tb:width:left') === '520')
+  click(all('.tb-head button').find((b) => b.textContent === '关闭'))
+  await waitFor(() => document.querySelector('.tb-panel') === null, 'board closed for size memory')
+  click(document.querySelector('.tb-entry-btn'))
+  await waitFor(() => document.querySelector('.tb-panel'), 'board reopen for size memory')
+  await waitFor(() => document.querySelector('.tbcc'), 'chat remounted after reopen')
+  check('宽度记忆：重开看板后左栏宽保持 520px', document.querySelector('.tb-left').style.width === '520px')
+  check('宽度记忆：重开后详情列仍在且宽保持 460px', document.querySelector('.tb-right') !== null && document.querySelector('.tb-right').style.width === '460px')
+  check('宽度记忆：重开后详情渲染在右栏（流内列）', document.querySelector('.tb-right > .tb-detail') !== null)
+  // 对话右上角 ✕：关闭助手面板 → 自动切回分类 tab（面板互斥）；右栏详情不受影响
+  click(document.querySelector('.tbcc-head .tb-x'))
+  await waitFor(() => document.querySelector('.tbcc') === null, 'chat closed by its own x')
+  check('对话：✕ 收起助手面板后切回分类面板（分类 tab 点亮、二选一）', (() => {
+    const kids = [...document.querySelector('.tb-left').children].map((el) => el.className)
+    const catTab = [...document.querySelectorAll('.tb-left-tab')].find((b) => b.textContent === '分类')
+    return document.querySelector('.tbcc') === null && kids.length === 3
+      && kids[1].includes('tb-side') && catTab.className.includes('on')
+  })())
+  check('对话：分类面板吃掉切换行以下全部高度（flexGrow=1）',
+    getComputedStyle(document.querySelector('.tb-left .tb-side')).flexGrow === '1')
+  check('对话：收起后右栏详情保留', document.querySelector('.tb-right > .tb-detail') !== null)
+  // 「助手」tab 重开面板
+  click(leftTab('助手'))
+  await waitFor(() => document.querySelector('.tbcc'), 'chat reopened after x close')
+  check('对话：重开后面板独占切换行以下全部高度（flexGrow=1）',
+    getComputedStyle(document.querySelector('.tbcc')).flexGrow === '1')
+  // 全屏/还原：左右栏结构与宽度不变（比例样式无全屏特例，全屏下同样按面板高生效）
+  click(all('.tb-head button').find((b) => b.textContent === '全屏'))
+  await waitFor(() => document.querySelector('.tb-panel').className.includes('tb-full'), 'panel fullscreen')
+  check('全屏：左右栏结构与宽度不变', document.querySelector('.tb-left').style.width === '520px'
+    && document.querySelector('.tb-right').style.width === '460px' && document.querySelector('.tbcc') !== null)
+  click(all('.tb-head button').find((b) => b.textContent === '还原'))
+  await waitFor(() => !document.querySelector('.tb-panel').className.includes('tb-full'), 'panel restored')
+  check('还原：面板退出全屏且布局不变', !document.querySelector('.tb-panel').className.includes('tb-full') && document.querySelector('.tb-detail') !== null)
+  // 清理：Esc 先关详情再关板（一次一层回归）
+  pressEscape()
+  await waitFor(() => document.querySelector('.tb-detail') === null, 'detail closed after dsh25 block')
+  pressEscape()
+  await waitFor(() => document.querySelector('.tb-panel') === null, 'board closed after dsh25 block')
+
+  // ---- DSH-24：工作空间选择记忆 ----
+  // 覆盖：选中非第一个工作区 → localStorage 写入；卸载重挂（模拟刷新）→ 自动恢复；
+  // 记忆 id 不在快照 → 回落第一个项目并修正存储（无僵尸值）；存储损坏 → 优雅回落；
+  // localStorage 读写抛错（隐私模式/安全策略）→ 静默降级，选择功能不受影响。
+  // 头部项目下拉 = .tb-head 的唯一直接子级 .tb-dd（「模式」下拉包在样式 span 里，不算直接子级）
+  const projDd = () => document.querySelector('.tb-head > .tb-dd')
+  const projSelLabel = () => projDd()?.querySelector('.tb-dd-t')?.textContent ?? ''
+  /** 打开头部项目下拉并点选指定名称的工作区 */
+  async function pickProject(label) {
+    click(projDd().querySelector('.tb-dd-t'))
+    await waitFor(() => projDd().querySelector('.tb-dd-o') !== null, `proj dropdown open (${label})`)
+    const option = [...projDd().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === label)
+    if (option === undefined) throw new Error(`proj option not found: ${label}`)
+    click(option)
+  }
+  // 快照追加第二个工作空间 ws-2（含独立任务），重开看板让 isOpen effect 拉到新快照
+  const ws2Project = { id: 'ws-2', key: 'MINE', name: 'mine', path: '/tmp/mine', categories: [], presetId: 'standard' }
+  snapshotData.projects.push(ws2Project)
+  snapshotData.tasks.push({
+    id: 'task-w2a', identifier: 'MINE-1', projectId: 'ws-2', title: '另一个工作区的任务', description: '',
+    status: 'todo', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-30T08:00:00.000Z', updatedAt: '2026-08-30T08:00:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  })
+  click(document.querySelector('.tb-entry-btn'))
+  await waitFor(() => document.querySelector('.tb-panel'), 'panel open for dsh24')
+  await waitFor(() => projSelLabel() === 'dsh', 'project sel ready')
+  await pickProject('mine')
+  await waitFor(() => localStorage.getItem('tb:proj:last') === 'ws-2', 'proj last saved')
+  check('DSH-24 选中非第一个工作区：localStorage 写入该 id', localStorage.getItem('tb:proj:last') === 'ws-2')
+  check('DSH-24 头部 Sel 显示新选中的工作区', projSelLabel() === 'mine')
+  await waitFor(() => all('.tb-card').some((el) => el.textContent.includes('MINE-1')), 'ws-2 task shown')
+  check('DSH-24 切换后任务列表为该项目（MINE-1 可见、ws-1 卡片消失）',
+    all('.tb-card').some((el) => el.textContent.includes('MINE-1')) && !all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1')))
+
+  // 刷新恢复：卸载重挂 App（jsdom localStorage 保留）→ projId 从记忆恢复，不回落第一个项目
+  await remountAll()
+  await waitFor(() => document.querySelector('.tb-panel'), 'panel restored after remount')
+  await waitFor(() => projSelLabel() === 'mine', 'sel restored from memory')
+  check('DSH-24 重挂（模拟刷新）后自动恢复上次选中的工作区', projSelLabel() === 'mine')
+  await waitFor(() => all('.tb-card').some((el) => el.textContent.includes('MINE-1')), 'ws-2 task list restored')
+  check('DSH-24 恢复后任务列表为该项目（MINE-1）', all('.tb-card').some((el) => el.textContent.includes('MINE-1')))
+
+  // 僵尸 id 回落：快照中该项目消失（模拟 store 重置/项目被清）→ 回落第一个项目 + 存储同步修正
+  snapshotData.projects = snapshotData.projects.filter((p) => p.id !== 'ws-2')
+  await remountAll()
+  await waitFor(() => document.querySelector('.tb-panel'), 'panel after stale-id remount')
+  await waitFor(() => localStorage.getItem('tb:proj:last') === 'ws-1', 'stale id corrected in storage')
+  check('DSH-24 记忆 id 不在快照：回落第一个工作区', projSelLabel() === 'dsh')
+  check('DSH-24 回落后存储修正为回落 id（无僵尸值）', localStorage.getItem('tb:proj:last') === 'ws-1')
+  await waitFor(() => all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1')), 'ws-1 cards after fallback')
+  check('DSH-24 回落后任务列表为第一个工作区（DSH-1 可见）',
+    all('.tb-card').some((el) => el.textContent.includes('DSH-1 · v1')) && !all('.tb-card').some((el) => el.textContent.includes('MINE-1')))
+
+  // 存储损坏：乱串 id 不在快照 → 走同一回落路径，优雅降级不崩溃
+  localStorage.setItem('tb:proj:last', 'garbage-###乱串不是id')
+  await remountAll()
+  await waitFor(() => document.querySelector('.tb-panel'), 'panel after corrupt-id remount')
+  await waitFor(() => localStorage.getItem('tb:proj:last') === 'ws-1', 'corrupt id overwritten by fallback')
+  check('DSH-24 存储损坏值：优雅回落第一个工作区不崩溃', projSelLabel() === 'dsh' && document.querySelector('.tb-panel') !== null)
+  check('DSH-24 存储损坏值被回落 id 覆盖（不留僵尸值）', localStorage.getItem('tb:proj:last') === 'ws-1')
+
+  // 读写抛错（隐私模式/安全策略）：把 Storage 原型方法整体换成抛错版——jsdom 的 Storage
+  // 实例是异体对象（defineProperty 自有属性被静默忽略），只能改原型；恢复后校验存储值
+  snapshotData.projects.push(ws2Project) // 恢复两个工作区：抛错期间仍可正常切换
+  const storageProto = Object.getPrototypeOf(localStorage)
+  const realGetItem = storageProto.getItem
+  const realSetItem = storageProto.setItem
+  const realRemoveItem = storageProto.removeItem
+  const denyStorage = () => { throw new Error('storage denied') }
+  storageProto.getItem = denyStorage
+  storageProto.setItem = denyStorage
+  storageProto.removeItem = denyStorage
+  await remountAll()
+  await waitFor(() => document.querySelector('.tb-panel'), 'panel with storage throwing')
+  await waitFor(() => projSelLabel() === 'dsh', 'fallback without storage read')
+  check('DSH-24 localStorage 抛错：看板照常打开并回落第一个工作区', projSelLabel() === 'dsh' && all('.tb-col').length === 7)
+  await pickProject('mine')
+  await waitFor(() => projSelLabel() === 'mine', 'switch works without storage write')
+  check('DSH-24 localStorage 抛错：切换工作区仍即时生效', projSelLabel() === 'mine')
+  await waitFor(() => all('.tb-card').some((el) => el.textContent.includes('MINE-1')), 'ws-2 task list after throwing switch')
+  check('DSH-24 localStorage 抛错：任务列表跟随切换，功能不受影响', all('.tb-card').some((el) => el.textContent.includes('MINE-1')))
+  storageProto.getItem = realGetItem
+  storageProto.setItem = realSetItem
+  storageProto.removeItem = realRemoveItem
+  check('DSH-24 抛错期间写入静默丢弃：存储保持上一次成功值', localStorage.getItem('tb:proj:last') === 'ws-1')
 
   // toast（会话打开）
   // 摘要
