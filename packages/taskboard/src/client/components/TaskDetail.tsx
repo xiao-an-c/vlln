@@ -8,8 +8,27 @@
 // 「编辑」只发出意图（onEdit）——编辑弹窗铺满整个面板（.tb-modal 定位在 .tb-panel 上），
 // 必须由 App 挂载，不能被困在详情列的 stacking context 里。
 // DSH-14：关联任务双向链接区——主任务/子任务点击互跳（onOpenTask），＋ 新建子任务（onAddSubtask）。
+// DSH-29：前置依赖（dependsOn 串行约束）区——清单可点击互跳 + 状态标记，✕ 移除 / 选择器新增
+// 就地增删（增删整表调 taskboard.task.update 带 dependsOn）；告警横幅与卡片 ⛔ 前置未完成 同源。
+// DSH-30：主任务一键批准——backlog 任务持有 backlog 后代时批准按钮升级为「一键批准 → 待认领
+// （含 N 个子任务）」（后代数由 props.tasks 沿 parentTaskId 前端展开，N 只数 backlog 后代），
+// 点击携带 cascade:true；响应 skipped 非空时 toast 列出跳过任务（非草稿状态）。级联只由人类
+// 在看板发起，模型工具不提供；叶子子任务/无后代任务保持原「批准 → 待认领」，行为不变。
+// DSH-40：一键批准容量提示——级联批准时「本次进入待认领的任务数」（主任务 1 + backlog 后代数）
+// 超过项目并发上限（App 传入的 automation.maxConcurrent）即 toast 追加「并发上限 N / 逐个派发 /
+// 「并行 N」调高」提醒；automation 配置不可用（旧 host 缺字段 / 拉取失败）静默跳过，绝不阻塞批准。
+// DSH-42：批量操作按钮泛化——DSH-41 已把 host 级联泛化到 cancel/reopen/accept，看板按钮跟进：
+// 任务的后代中存在 status ∈ 该动作 from 集合的任务时，cancel/reopen/accept 与 approve 同款升级
+// 批量语义「一键<动词>（含 N 个子任务）」并携带 cascade:true（N 按同款 from 集合前端统计，
+// 集合表同步自 host types.ts 的 HUMAN_ACTIONS）；无可迁移后代保持原文案与原调用。toast 按
+// action 显示中文动作名（已批准/已取消/已重开/已验收），approve 的 DSH-40 容量提示保持不变。
 // DSH-15：会话行显示 运行中/已结束；「查看会话」先问询 host——已结束会话刷新基线后经主界面
 // 打开，打不开（历史无 cwd 会话等）交 onReplay 由 App 挂内置回放查看器。
+// DSH-50：验收权可见化——固定头追加「验收：人类 / 规划助手（继承自 DSH-XX）」徽标；
+// 人工权威操作区追加放权/收回按钮（人类专属 RPC taskboard.task.acceptance，CAS version 随调用，
+// 成功 toast「已放权/已收回」后 onChanged 刷新详情含 version，失败走 onActionError 顶栏就地显示，
+// TASK_STALE_VERSION 同惯例）；in_review 且放权时滚动区顶部提示「待规划助手验收（你仍可亲自验收）」，
+// 人类验收按钮不隐藏不降级。旧 host 响应缺放权字段经 acceptanceViewOf 按 'human' 防御降级。
 import { useState } from 'react'
 import { call } from '../rpc'
 import { showToast } from '../toast'
@@ -17,9 +36,9 @@ import { Sel } from './Sel'
 import { CmtBox } from './CmtBox'
 import { MdView } from './MdView'
 import { TaskChips } from './TaskCard'
-import { descendantIdsOf, formatDateTime } from '../util'
+import { acceptanceBadgeText, acceptanceViewOf, descendantIdsOf, formatDateTime } from '../util'
 import { STATUS_LABELS, PRIORITY_LABELS } from '../state'
-import type { AuthorityAction, CategoryInfo, PresetInfo, PublicTask, SelectOption, SessionViewInfo, TaskDetailData, TaskEditValues } from '../types'
+import type { AuthorityAction, AutomationConfig, CascadeRowInfo, CategoryInfo, PresetInfo, PublicTask, SelectOption, SessionViewInfo, TaskDetailData, TaskEditValues, TransitionResult } from '../types'
 
 /** 会话服务的最小读取面（ctx.sessions 的结构子集，打开任务执行会话用） */
 export interface SessionsFace {
@@ -52,6 +71,22 @@ export function authorityActionsOf(status: string): AuthorityAction[] {
   }
 }
 
+/**
+ * DSH-42：批量级联动作表（client 侧展示用）。`from` = 后代可随迁的状态集合，**同步来源：
+ * host `src/types.ts` 的 `HUMAN_ACTIONS` 表**（approve/cancel/reopen/accept 各自的 from 数组；
+ * host 侧调整时本表必须同步，前端计数才与 host 实际级联迁移集合一致）。其余字段均为文案：
+ * `batchLabel` = 按钮批量语义（命中时追加「（含 N 个子任务）」，approve 沿用 DSH-30 文案）；
+ * `verb` / `target` = toast 动作名与完成短语；`skipReason` = skipped 行的原因短语
+ * （approve 保持 DSH-30 的「非草稿状态」，其余动作用通用的「状态不符」）。
+ * unblock / return_todo 不支持级联（host 对携带 cascade 直接拒绝），不入表。
+ */
+const CASCADE_BATCH: Record<string, { from: string[]; batchLabel: string; verb: string; target: string; skipReason: string }> = {
+  approve: { from: ['backlog'], batchLabel: '一键批准 → 待认领', verb: '批准', target: ' → 待认领', skipReason: '非草稿状态' },
+  cancel: { from: ['backlog', 'todo', 'in_progress', 'in_review', 'blocked'], batchLabel: '一键取消', verb: '取消', target: '', skipReason: '状态不符' },
+  reopen: { from: ['done', 'canceled'], batchLabel: '一键重开', verb: '重开', target: ' → 待认领', skipReason: '状态不符' },
+  accept: { from: ['in_review'], batchLabel: '一键验收', verb: '验收', target: ' → 已完成', skipReason: '状态不符' },
+}
+
 /** DSH-14 依赖序：依赖解除 = done/canceled（0 = 仍阻塞排前；1 = 已解除沉底） */
 function depsRank(sub: { status: string }): number {
   return sub.status === 'done' || sub.status === 'canceled' ? 1 : 0
@@ -66,6 +101,11 @@ export function TaskDetail(props: {
   /** 项目默认执行模式名（任务级「跟随项目」提示用） */
   defaultPresetName: string
   sessions?: SessionsFace
+  /**
+   * DSH-40：项目 automation 配置（App 的 taskboard.automation 快照投影），一键批准容量提示用。
+   * null/缺省 = 配置不可用（旧 host 响应缺字段 / 拉取失败）——容量提示静默跳过，批准动作不受影响。
+   */
+  automation?: AutomationConfig | null
   onClose: () => void
   /** 任何写操作成功后调用（App 据此刷新快照与任务详情） */
   onChanged: () => void
@@ -80,19 +120,85 @@ export function TaskDetail(props: {
   /** 打开执行会话成功后关闭整个看板浮层（App 持有浮层开关） */
   onBoardClose: () => void
 }) {
-  const { detail, categories, presets, tasks, defaultPresetName, sessions, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props
+  const { detail, categories, presets, tasks, defaultPresetName, sessions, automation, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props
   const task = detail.task
+  // DSH-50：验收人视图（acceptanceViewOf 内部防御归一，旧 host 缺字段按 'human'）——
+  // 徽标文案 / 放权收回按钮 / in_review 提示行共用同一份，三处渲染不会互相打架
+  const acceptance = acceptanceViewOf(task)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  // ---- DSH-30/42：批量操作的后代统计——沿 parentTaskId 前端展开（descendantIdsOf：与「主任务候选
+  // 过滤」同款 BFS，visited 防脏数据成环；同一结果集复用于主任务候选过滤）。cascadeCountOf：按动作
+  // from 集合统计「可随迁后代数」（不含主任务自身），N>0 时按钮升级批量语义、调用携带 cascade:true；
+  // N=0 时按钮与调用完全同现状。approve 的计数即 DSH-30/40 的 backlogDescendantCount（只数 backlog
+  // 后代），容量提示沿用。
+  const descendantSet = descendantIdsOf(tasks, task.id)
+  const cascadeCountOf = (action: string): number => {
+    const spec = CASCADE_BATCH[action]
+    if (spec === undefined) return 0
+    return tasks.filter((t) => t.id !== task.id && descendantSet.has(t.id) && spec.from.includes(t.status)).length
+  }
+  const backlogDescendantCount = cascadeCountOf('approve')
 
   function transition(action: string): void {
-    call('taskboard.task.transition', { taskId: task.id, version: task.version, action })
-      .then(onChanged)
+    // DSH-30/42：批量操作（有可随迁后代的 approve/cancel/reopen/accept）携带 cascade:true；
+    // 其余调用不带该键，与现状一致
+    const cascading = cascadeCountOf(action) > 0
+    call<TransitionResult>('taskboard.task.transition', {
+      taskId: task.id, version: task.version, action,
+      ...(cascading ? { cascade: true } : {}),
+    })
+      .then((res) => {
+        // 响应明细（旧 host 响应缺省按空数组防御）：moved = 随迁后代数（+1 计主任务），
+        // skipped = 状态不符被跳过的后代——toast 列明细（approve 如「已批准 3 个，跳过 2 个
+        // （非草稿状态）」，cancel 如「已取消 4 个，跳过 1 个（状态不符）」）
+        const moved = Array.isArray(res.cascade) ? res.cascade.length : 0
+        const skippedList: CascadeRowInfo[] = Array.isArray(res.skipped) ? res.skipped : []
+        // DSH-42：toast 按 action 取中文动作名/完成短语/跳过原因（approve 行与 DSH-30 文案逐字一致；
+        // 不级联动作不会有明细行，兜底短语仅防御脏数据）
+        const spec = CASCADE_BATCH[action]
+        const verb = spec?.verb ?? '更新'
+        const target = spec?.target ?? ''
+        const skipReason = spec?.skipReason ?? '状态不符'
+        const skippedNames = skippedList.map((s) => s.identifier).join('、')
+        // DSH-40：一键批准容量提示（仅 approve）——本次进入待认领的任务数（主任务 1 + backlog 后代）
+        // 超过项目并发上限时，调度器按容量差额只能逐个派工，toast 在既有文案后追加提醒（纯前端提示，
+        // 不阻塞批准）；automation 配置不可用（App 传 null）时静默跳过，文案与现状完全一致。
+        let capacityHint = ''
+        if (cascading && action === 'approve' && automation != null) {
+          const pendingCount = 1 + backlogDescendantCount
+          if (pendingCount > automation.maxConcurrent) {
+            capacityHint = `；当前并发上限 ${automation.maxConcurrent}，并行任务将逐个派发，可在看板头部「并行 ${automation.maxConcurrent}」调高`
+          }
+        }
+        if (moved > 0 && skippedList.length > 0) showToast(`已${verb} ${moved + 1} 个，跳过 ${skippedList.length} 个（${skipReason}）：${skippedNames}${capacityHint}`)
+        else if (moved > 0) showToast(`已一键${verb} ${moved + 1} 个${target}${capacityHint}`)
+        else if (skippedList.length > 0) showToast(`已${verb}，跳过 ${skippedList.length} 个（${skipReason}）：${skippedNames}${capacityHint}`)
+        onChanged()
+      })
       .catch(onActionError)
   }
 
   function deleteTask(): void {
     call('taskboard.task.delete', { taskId: task.id, version: task.version })
       .then(() => { onClose(); onChanged() })
+      .catch(onActionError)
+  }
+
+  // DSH-50：验收权放权/收回（人类专属 RPC taskboard.task.acceptance；模型工具刻意不提供）——
+  // effective='human' → acceptanceBy:'planner'（放权），'planner' → 'human'（收回）；CAS version
+  // 随调用（过期拒 TASK_STALE_VERSION）。成功 toast「已放权/已收回」后 onChanged() 刷新快照与详情
+  // （version/徽标/按钮随新响应更新）；失败走 onActionError 顶栏就地显示，与既有权威操作同惯例。
+  function toggleAcceptance(): void {
+    const toPlanner = acceptance.effective !== 'planner'
+    call('taskboard.task.acceptance', {
+      taskId: task.id,
+      acceptanceBy: toPlanner ? 'planner' : 'human',
+      version: task.version,
+    })
+      .then(() => {
+        showToast(toPlanner ? '已放权' : '已收回')
+        onChanged()
+      })
       .catch(onActionError)
   }
 
@@ -122,6 +228,21 @@ export function TaskDetail(props: {
     call('taskboard.task.update', { taskId: task.id, version: task.version, parentTaskId: parentId === '' ? null : parentId })
       .then(onChanged)
       .catch(onActionError)
+  }
+
+  // ---- DSH-29：就地增删前置依赖（整表提交 dependsOn；空数组由 host 归一 null = 清空全部前置）。
+  // 环（含与 parentTaskId 混环）与跨项目由 host resolveDependsOn 校验兜底，失败走 onActionError 顶栏报错
+  function updateDependsOn(next: string[]): void {
+    call('taskboard.task.update', { taskId: task.id, version: task.version, dependsOn: next })
+      .then(onChanged)
+      .catch(onActionError)
+  }
+  function addDependsOn(predecessorId: string): void {
+    if (predecessorId === '' || depIds.includes(predecessorId)) return
+    updateDependsOn([...depIds, predecessorId])
+  }
+  function removeDependsOn(predecessorId: string): void {
+    updateDependsOn(depIds.filter((id) => id !== predecessorId))
   }
 
   function comment(body: string): Promise<unknown> {
@@ -178,7 +299,8 @@ export function TaskDetail(props: {
     ...presets.map((p) => ({ value: p.id, label: p.name })),
   ]
   // DSH-14：主任务候选 = 同项目任务排除「自己 + 后代」（挂到后代会成环）；host 侧 resolveParentId 兜底校验
-  const forbidden = descendantIdsOf(tasks, task.id)
+  // （DSH-42：复用上方 cascadeCountOf 的同一份后代统计，不再重复 BFS）
+  const forbidden = descendantSet
   const parentId = task.parentTaskId ?? ''
   const parentOptions: SelectOption[] = [
     { value: '', label: '无主任务（顶层任务）' },
@@ -197,6 +319,19 @@ export function TaskDetail(props: {
   const openIdentifiers = subtaskList.filter((s) => depsRank(s) === 0).map((s) => s.identifier).join('、')
   // DSH-23 二次返工：会话字段渲染条件（行 B 的整行条件与字段条件共用，避免两处判断漂移）
   const hasSession = task.sessionId !== null && task.sessionId !== ''
+  // ---- DSH-29：前置依赖（串行约束）——清单按依赖序展示（未完成排前），进度与告警同子任务区。
+  // 旧 host 响应缺 dependsOn/dependsOnOpen 时按空清单/客户端计数降级，绝不解引用 undefined
+  const depList = (Array.isArray(detail.dependsOn) ? detail.dependsOn : []).slice()
+    .sort((a, b) => depsRank(a) - depsRank(b))
+  const depIds = Array.isArray(task.dependsOn) ? task.dependsOn : []
+  const depOpenCount = task.dependsOnOpen ?? depList.filter((d) => depsRank(d) === 0).length
+  const depTotal = Math.max(depIds.length, depList.length)
+  const depOpenIdentifiers = depList.filter((d) => depsRank(d) === 0).map((d) => d.identifier).join('、')
+  // 新增前置的候选 = 同项目任务排除「自己 + 已声明前置」；（与 parentTaskId/dependsOn 混）成环由 host 校验兜底
+  const dependsOptions: SelectOption[] = [
+    { value: '', label: '选择前置任务…' },
+    ...tasks.filter((t) => t.id !== task.id && !depIds.includes(t.id)).map((t) => ({ value: t.id, label: `${t.identifier} ${t.title}` })),
+  ]
 
   return (
     <div className="tb-detail">
@@ -217,6 +352,9 @@ export function TaskDetail(props: {
             { className: `tb-${task.status}`, text: STATUS_LABELS[task.status] ?? task.status },
             { className: `p-${task.priority}`, text: `优先级 ${PRIORITY_LABELS[task.priority] ?? task.priority}` },
             task.claimedBy !== null ? { text: `认领: ${task.claimedBy}` } : { text: '未认领' },
+            // DSH-50：验收人徽标——「验收：人类 / 规划助手 / 规划助手（继承自 DSH-XX）」
+            // （文案收口在 acceptanceBadgeText；放权态加 ip 高亮，人类态中性灰不误导）
+            { className: acceptance.effective === 'planner' ? 'ip' : '', text: acceptanceBadgeText(acceptance) },
           ]}
         />
         {/* DSH-23 二次返工：四字段 2×2 网格（.tb-drow = 固定两列 grid）——
@@ -263,15 +401,36 @@ export function TaskDetail(props: {
         {/* 固定操作条：不放 uppercase 小节标题（信息收进按钮组 title），细分隔线与字段区分界 */}
         <div className="tb-dops">
           <div className="tb-act" title="人工权威操作（模型无权执行）">
-            {authorityActionsOf(task.status).map((action) => (
-              <button
-                key={action.action}
-                className={action.primary === true ? 'pri' : (action.danger === true ? 'dng' : '')}
-                onClick={() => transition(action.action)}
-              >
-                {action.label}
-              </button>
-            ))}
+            {authorityActionsOf(task.status).map((action) => {
+              // DSH-30/42：批量操作——后代中存在 status ∈ 该动作 from 集合的任务时，按钮升级批量
+              // 语义「一键<动词>（含 N 个子任务）」（approve 保持 DSH-30 文案）；叶子任务/无可迁移
+              // 后代保持原文案，点击与调用同现状。子任务自身的按钮同样只在它有自己的可迁移后代时
+              // 才批量——级联只从持有可迁移后代的一方发起，与现状语义一致。
+              const batchCount = cascadeCountOf(action.action)
+              const batchSpec = CASCADE_BATCH[action.action]
+              const label = batchSpec !== undefined && batchCount > 0
+                ? `${batchSpec.batchLabel}（含 ${batchCount} 个子任务）`
+                : action.label
+              return (
+                <button
+                  key={action.action}
+                  className={action.primary === true ? 'pri' : (action.danger === true ? 'dng' : '')}
+                  onClick={() => transition(action.action)}
+                >
+                  {label}
+                </button>
+              )
+            })}
+            {/* DSH-50：放权/收回按钮（人类专属，与迁移按钮同一权威区、同一 title 口径）——
+                放权后由规划助手执行验收，收回恢复人类验收；详情抽屉随时可双向切换 */}
+            <button
+              title={acceptance.effective === 'planner'
+                ? '收回后恢复人类亲自验收（人工权威操作，模型无权执行）'
+                : '放权后由规划助手执行验收，可随时收回（人工权威操作，模型无权执行）'}
+              onClick={toggleAcceptance}
+            >
+              {acceptance.effective === 'planner' ? '收回验收权' : '放权给规划助手验收'}
+            </button>
           </div>
           <span className="tb-dops-sep" aria-hidden="true" />
           <div className="tb-act" title="任务管理（编辑 / 删除，模型无权执行）">
@@ -285,6 +444,11 @@ export function TaskDetail(props: {
         </div>
       </div>
       <div className="tb-db tb-scroll">
+        {/* DSH-50：待助手验收提示（in_review 且验收权在规划助手手里时）——信息性提示行，
+            说明人类按钮不隐藏不降级：上方权威区的验收通过/退回按钮照常可用 */}
+        {task.status === 'in_review' && acceptance.effective === 'planner' && (
+          <div className="tb-acchint" role="note">待规划助手验收（你仍可亲自验收）</div>
+        )}
         {/* DSH-14：Obsidian 式双向链接——子任务可反向跳主任务，主任务列出全部子任务；
             返工补依赖序：子任务是依赖项，未完成依赖排前并给出告警横幅 */}
         <div className="tb-sec">关联任务（子任务 ↔ 主任务）</div>
@@ -297,6 +461,29 @@ export function TaskDetail(props: {
           ) : (
             <span className="tb-sub">无（顶层任务）</span>
           )}
+        </div>
+        {/* DSH-29：前置依赖（串行约束，与主/子关系正交）——清单可点击互跳、✕ 就地移除、
+            选择器就地新增（增删整表提交 taskboard.task.update 带 dependsOn） */}
+        <div className="tb-linkrow">
+          <span className="tb-sub">↤ 前置依赖（{depTotal > 0 ? `${depTotal - depOpenCount}/${depTotal}` : '0'}）</span>
+        </div>
+        {depOpenCount > 0 && (
+          <div className="tb-depwarn" role="note">
+            ⛔ 前置依赖是串行约束：还有 {depOpenCount} 个未完成（{depOpenIdentifiers}）。需先完成全部前置依赖，本任务才能被认领 / 提交验收。
+          </div>
+        )}
+        {depList.map((dep) => (
+          <div className="tb-linkrow sub" key={`dep-${dep.id}`}>
+            <button className="tb-link" title="打开前置任务" onClick={() => onOpenTask(dep.id)}>
+              {dep.identifier} · {dep.title}
+            </button>
+            <span className={`tb-cp tb-${dep.status}`}>{STATUS_LABELS[dep.status] ?? dep.status}</span>
+            <button className="tb-depdel" title="移除前置依赖" onClick={() => removeDependsOn(dep.id)}>✕</button>
+          </div>
+        ))}
+        <div className="tb-linkrow">
+          <span className="tb-sub">＋ 添加前置</span>
+          <Sel value="" options={dependsOptions} onChange={addDependsOn} />
         </div>
         <div className="tb-linkrow">
           <span className="tb-sub">↳ 子任务（{subtaskTotal > 0 ? `${subtaskDone}/${subtaskTotal}` : '0'}）</span>

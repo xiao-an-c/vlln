@@ -178,12 +178,29 @@ export function injectTaskboardStyles(): void {
     // 不设 overflow:hidden——分隔条钉在右缘并外扩 3px 骑跨边框线，裁切会吃掉拖拽热区。
     '.tb-left{flex:0 0 auto;position:relative;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--dsw-alias-border-l1);}',
     // 切换行占原分类标题位置（返工反馈：上下堆叠太占空间，改二选一切换）；
-    // 视觉沿用分类小标题规格，选中项以「分类行选中」同款 9% 底色点亮
-    '.tb-left-tabs{display:flex;align-items:center;gap:2px;padding:8px 8px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+    // 视觉沿用分类小标题规格，选中项以「分类行选中」同款 9% 底色点亮；
+    // position:relative 是 DSH-44 设置弹层（.tb-setwrap）的定位锚点
+    '.tb-left-tabs{position:relative;display:flex;align-items:center;gap:2px;padding:8px 8px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
     '.tb-left-tab{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:6px;cursor:pointer;}',
     '.tb-left-tab:hover{color:var(--dsw-alias-label-primary);}',
     '.tb-left-tab.on{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);}',
     '.tb-left-tab:disabled{opacity:.4;cursor:default;}',
+    // ─── DSH-44：左栏「分类 | 助手」行右侧设置入口 + 项目设置弹层 ───
+    // 齿轮按钮 margin-left:auto 推到行最右，高亮口径与 .tb-left-tab.on 同款 9% 底色
+    '.tb-left-gear{margin-left:auto;flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border:none;background:transparent;border-radius:6px;color:var(--dsw-alias-label-tertiary);cursor:pointer;padding:0;}',
+    '.tb-left-gear:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
+    '.tb-left-gear.on{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);}',
+    '.tb-left-gear:disabled{opacity:.4;cursor:default;}',
+    // 弹层挂在切换行下方：bk 铺视口承接「点弹层外关闭」（透明、只吃一次点击关面板），
+    // 面板 z 高于 bk 才能交互；wrap z:15 压过左栏内容与分隔条（auto）、让位任务弹窗（.tb-modal z:20）
+    '.tb-setwrap{position:absolute;top:calc(100% + 6px);right:8px;z-index:15;}',
+    '.tb-set-bk{position:fixed;inset:0;z-index:9400;}',
+    '.tb-setpanel{position:relative;z-index:9500;width:300px;display:flex;flex-direction:column;gap:10px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-overlay));border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);}',
+    '.tb-set-h{font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.04em;margin:0;}',
+    '.tb-set-item{display:flex;flex-direction:column;gap:4px;}',
+    '.tb-set-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+    '.tb-set-t{font-size:13px;color:var(--dsw-alias-label-primary);}',
+    '.tb-set-d{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary);}',
     // 面板在左栏内占满切换行以下全部高度；右边框由 .tb-left 统一承担
     '.tb-left .tb-side{flex:1 1 auto;min-height:0;width:auto;border-right:none;}',
     // 分隔条钉左栏右缘、外扩 3px 对中 6px 热区；绝对定位不占流内空间
@@ -280,6 +297,12 @@ export function injectTaskboardStyles(): void {
     '.tb-fixedparent{display:flex;align-items:center;height:38px;padding:0 12px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;color:var(--dsw-alias-label-primary);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     // DSH-14 返工（依赖序）：详情抽屉的未完成依赖告警横幅（子任务是依赖项，先执行子任务）
     '.tb-depwarn{display:flex;gap:6px;align-items:flex-start;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:6px 0;}',
+    // DSH-50：待助手验收提示行（in_review 且放权时）——信息性提示非告警，业务蓝区别于 ⛔ 依赖告警；
+    // 贴滚动区顶部（margin-top:0 对齐 .tb-db 首元素），人类验收按钮不隐藏不降级
+    '.tb-acchint{display:flex;gap:6px;align-items:flex-start;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:0 0 6px;}',
+    // DSH-29：前置依赖行的移除按钮（✕ 小型透明按钮，悬停转警示色）
+    '.tb-depdel{flex:none;background:transparent;border:none;padding:0 4px;font-size:12px;line-height:1;color:var(--dsw-alias-label-tertiary);cursor:pointer;}',
+    '.tb-depdel:hover{color:var(--dsw-alias-state-warn-primary);}',
     // ─── DSH-15：会话回放查看器（tb-sv）───
     '.tb-sv{width:min(860px,94%);height:min(76vh,860px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-overlay));border:1px solid var(--dsw-alias-border-l1);border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;box-shadow:0 16px 48px rgba(0,0,0,.3);}',
     '.tb-sv-h{display:flex;align-items:center;gap:10px;}',
@@ -312,6 +335,11 @@ export function injectTaskboardStyles(): void {
     '.tbcc-head .tbcc-title{flex:0 1 auto;}',
     '.tbcc-spacer{flex:1;}',
     '.tbcc-sessSel{max-width:120px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}',
+    // DSH-45：规划助手模型/推理等级选择器（与会话选择器同款视觉；独立类名避免与 .tbcc-sessSel 的既有查询混淆）
+    '.tbcc-modelSel{max-width:150px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}',
+    '.tbcc-effortSel{max-width:92px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}',
+    // DSH-45：目录不可用时的只读回显文本（当前生效选择 + 失败提示 title）
+    '.tbcc-modelRo{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-tertiary);cursor:default;}',
     '.tbcc-sessNew{flex:none;width:26px;height:26px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1;cursor:pointer;}',
     '.tbcc-sessNew:hover{color:var(--dsw-alias-label-primary);}',
     '.tbcc-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px;}',

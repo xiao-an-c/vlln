@@ -18,11 +18,21 @@
 // DSH-25 优化：左右布局——左栏「分类 | 助手」二选一面板切换，切换行放在原分类标题位置
 // （返工反馈：上下堆叠太占空间），左栏整体拖拽调宽（记忆 tb:width:left）；右栏只剩详情
 // （键 tb:width:right 沿用，语义收窄为详情列宽），DSH-22 的 z 轴层叠特例删除。
+// DSH-28 优化：自动派工开关旁「并行 N」并发选择器（1-8，项目级 maxConcurrent），
+// 改选即调 automation.set；关闭自动派工时选择器禁用。
+// DSH-40 优化：automation 快照带可用性（host 响应缺 maxConcurrent 字段 → 配置不可用），
+// 可用时把 { enabled, maxConcurrent } 传入 TaskDetail 供一键批准容量提示，不可用传 null 静默跳过。
+// DSH-44 优化：左栏「分类 | 助手」行右侧 ⚙ 项目设置入口（margin-left:auto 推到最右，无有效项目
+// 禁用）+ 清单驱动的轻量设置弹层（首项：自动派工并发，复用 Sel + setConcurrency 与头部同一
+// auto 状态源；旧 host 缺 maxConcurrent 降级显示「—」；Esc 只关设置层、点弹层外关闭，
+// 看板浮层与其余层级保持）。
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { call } from '../rpc'
 import { newTaskDraftPrefix } from '../draft'
 import { errorMessage } from '../util'
 import { APP_NAME, APP_SUB, APP_TITLE, STATUS_ORDER, FOLD_STATUSES, FOLD_THRESHOLD, setOpen, useOpen } from '../state'
+import { MAX_AUTO_CONCURRENT } from '../../types'
 import { Sel } from './Sel'
 import { TModal } from './TModal'
 import { EModal } from './EModal'
@@ -34,7 +44,7 @@ import { TaskDetail, type SessionsFace } from './TaskDetail'
 import { Splitter } from './Splitter'
 import { BodyPortal } from './Portal'
 import { descendantIdsOf } from '../util'
-import type { PresetInfo, PublicTask, RelatedTaskInfo, Snapshot, TaskDetailData, TaskEditValues, TaskFormValues } from '../types'
+import type { AutomationStatus, PresetInfo, PublicTask, RelatedTaskInfo, Snapshot, TaskDetailData, TaskEditValues, TaskFormValues } from '../types'
 
 /** App 需要的宿主 ctx 最小面（interval 轮询 + 会话服务透传给抽屉） */
 export interface BoardClientContext {
@@ -45,6 +55,41 @@ export interface BoardClientContext {
 const POLL_MS = 5000
 /** 「＋ 新建分类」之外的两个固定过滤行 */
 const UNCATEGORIZED = 'none'
+
+// ---- DSH-28：自动派工并发选择器的选项（1-8，与 host MAX_AUTO_CONCURRENT 对齐）----
+const CONCURRENCY_OPTIONS = Array.from({ length: MAX_AUTO_CONCURRENT }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))
+
+/** DSH-28：并发上限客户端兜底收敛——旧 host 响应缺省/非法按 1 处理，越界值收敛到 1-8 边界 */
+function clampConcurrency(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return 1
+  return Math.min(MAX_AUTO_CONCURRENT, Math.max(1, Math.round(n)))
+}
+
+/**
+ * DSH-40：host 响应是否携带有效的 maxConcurrent——旧 host 缺字段时 Number(undefined) 为 NaN，
+ * 据此判定 automation 配置不可用（TaskDetail 的容量提示静默跳过），与 clampConcurrency 的
+ * 「缺省按 1」兜底口径互补：显示可兜底，提示不臆造。
+ */
+function hasMaxConcurrent(value: unknown): boolean {
+  return Number.isFinite(typeof value === 'number' ? value : Number(value))
+}
+
+/**
+ * DSH-44：设置项清单条目——设置弹层的渲染由数组驱动（SETTING_ITEMS），面板结构固定为
+ * 「标题 + 控件 + 说明」，追加设置项只需在组件内清单里追加一个条目，弹层 JSX 不用改。
+ * 控件是渲染闭包（读 App 状态源、调既有动作），所以清单在组件体内组装而非模块常量。
+ */
+interface SettingItem {
+  /** 稳定键（React 列表 key；也是未来扩展时的稳定标识） */
+  key: string
+  /** 条目标题（一行短语） */
+  title: string
+  /** 条目说明（小字灰字；含取值语义与操作指引） */
+  desc: string
+  /** 控件渲染闭包：优先复用既有组件与动作（如 Sel + setConcurrency） */
+  render(): ReactNode
+}
 
 // ---- DSH-25：左右布局尺寸规格与本地记忆 ----
 // 左栏（分类+对话上下堆叠）与右栏（详情列）各自拖拽调宽（320–720）；键与 draft.ts 草稿
@@ -108,6 +153,21 @@ function FullscreenIcon({ active }: { active: boolean }) {
   )
 }
 
+/** DSH-44：设置齿轮图标——inline SVG 而非 ⚙ 字符（部分系统字体下会渲染成 emoji 彩色字形，观感不可控） */
+function GearIcon() {
+  return (
+    <svg width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <circle cx="6" cy="6" r="1.8" stroke="currentColor" strokeWidth="1.2" />
+      <path
+        d="M6 1v1.6M6 9.4V11M1 6h1.6M9.4 6H11M2.5 2.5l1.1 1.1M8.4 8.4l1.1 1.1M9.5 2.5L8.4 3.6M3.6 8.4l-1.1 1.1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
 /** 项目内任务按分类聚合计数（未归属或已删分类计入「未分类」） */
 function countByCategory(tasks: PublicTask[], knownCategoryIds: Record<string, string>): Record<string, number> {
   const counts: Record<string, number> = { none: 0 }
@@ -154,18 +214,22 @@ function normalizeDetail(detail: TaskDetailData): TaskDetailData {
     task: normalizeTask(detail.task),
     parent: detail.parent ?? null,
     subtasks: Array.isArray(detail.subtasks) ? detail.subtasks : [],
+    // DSH-29：前置依赖清单缺省空数组（旧 host 响应兼容，绝不解引用 undefined）
+    dependsOn: Array.isArray(detail.dependsOn) ? detail.dependsOn : [],
     comments: Array.isArray(detail.comments) ? detail.comments : [],
   }
 }
 
 /**
- * DSH-14 依赖序：任务视图归一 —— parentTaskId null 归一 + 依赖进度缺省 0
- * （旧 host 快照无 subtaskTotal/Done/Open 字段的混合窗口按 0 处理，渲染端再 ?? 0 双保险）。
+ * DSH-14 依赖序 + DSH-29 前置依赖：任务视图归一 —— parentTaskId null 归一 + 依赖进度缺省 0
+ * + dependsOn 缺省空数组（旧 host 快照无这些字段的混合窗口按空处理，渲染端再 ?? 双保险）。
  */
 function normalizeTask(t: PublicTask): PublicTask {
   return {
     ...t,
     parentTaskId: t.parentTaskId ?? null,
+    dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn : [],
+    dependsOnOpen: t.dependsOnOpen ?? 0,
     subtaskTotal: t.subtaskTotal ?? 0,
     subtaskDone: t.subtaskDone ?? 0,
     subtaskOpen: t.subtaskOpen ?? 0,
@@ -188,7 +252,9 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const [modalNonce, setModalNonce] = useState(0)
   // DSH-14：从父任务抽屉「＋ 新建子任务」进入时固定的新任务主任务（null = 头部「＋ 任务」普通入口）
   const [newParent, setNewParent] = useState<RelatedTaskInfo | null>(null)
-  const [auto, setAuto] = useState({ en: false, ac: 0 })
+  // DSH-28：mc = 项目级自动派工并发上限（maxConcurrent，1-8；host 缺省 1 = 串行）
+  // DSH-40：ok = host 响应携带有效 maxConcurrent（automation 配置可用性；false = 容量提示静默跳过）
+  const [auto, setAuto] = useState({ en: false, ac: 0, mc: 1, ok: false })
   const [detId, setDetId] = useState<string | null>(null)
   const [detD, setDetD] = useState<TaskDetailData | null>(null)
   const [tk, setTk] = useState(0)
@@ -204,6 +270,8 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const endedSeen = useRef<Set<string>>(new Set())
   // 对话「变成任务」的预填内容（null = 普通新建；仅作用于下一次打开的 TModal）
   const [chatPrefill, setChatPrefill] = useState<{ title: string; desc: string } | null>(null)
+  // DSH-44：左栏「分类 | 助手」行右侧的项目设置弹层开关（设置是项目级的；点外/Esc 关闭）
+  const [settingsOpen, setSettingsOpen] = useState(false)
   // ---- DSH-25：左栏（分类+对话）与右栏（详情列）各自的宽度状态 + ref 镜像 ----
   // 初值读 localStorage 记忆，改动即写回。两栏共用同一套机制（规格/键不同），
   // 拖拽换算差异只在方向：左栏分隔条在其右缘（base + totalDx），右栏分隔条在其左缘（base - totalDx）。
@@ -320,8 +388,11 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
 
   useEffect(function () {
     if (projId === '') return
-    call<{ enabled: boolean; active: number; ended?: string[] }>('taskboard.automation', { projectId: projId })
-      .then((r) => { setAuto({ en: r.enabled === true, ac: r.active || 0 }); noteEndedSessions(r.ended) })
+    call<AutomationStatus>('taskboard.automation', { projectId: projId })
+      .then((r) => {
+        setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) })
+        noteEndedSessions(r.ended)
+      })
       .catch(() => {})
   }, [projId, tk])
 
@@ -345,20 +416,22 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
 
   // DSH-12：Esc 分层退出——一次按键只退一层。编辑器/Markdown 全屏与弹窗（TModal/EModal）
   // 都在捕获阶段 stopPropagation 独占 Esc 并优先关自己，不会落到这里；能落到面板层说明
-  // 上层已清空，此时按「面板全屏 → 详情抽屉 → 看板浮层」从上往下退一层。IME 组合中的
-  // Esc（候选窗消键）忽略，避免中文输入时被误关。
+  // 上层弹窗已清空，此时按「设置弹层（DSH-44）→ 面板全屏 → 详情抽屉 → 看板浮层」从上往下
+  // 退一层——设置层是最晚打开的面板级浮层，先退它且只退它（看板与其余层级保持），再按
+  // 才轮到既有分层。IME 组合中的 Esc（候选窗消键）忽略，避免中文输入时被误关。
   useEffect(function () {
     if (!isOpen) return
     function onKey(ev: KeyboardEvent) {
       if (ev.key !== 'Escape') return
       if (ev.isComposing || ev.keyCode === 229) return
+      if (settingsOpen) { setSettingsOpen(false); return }
       if (fs) { setFs(false); return }
       if (detId !== null) { setDetId(null); return }
       setOpen(false)
     }
     document.addEventListener('keydown', onKey)
     return function () { document.removeEventListener('keydown', onKey) }
-  }, [isOpen, fs, detId])
+  }, [isOpen, fs, detId, settingsOpen])
 
   // ---- 派生数据（每次渲染重算的小看板，量级有限；保持纯函数便于阅读） ----
   const projects = snap?.projects ?? []
@@ -434,8 +507,21 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   }
 
   function toggleAutomation(): void {
-    call<{ enabled: boolean; active: number; ended?: string[] }>('taskboard.automation.set', { projectId: projId, enabled: !auto.en })
-      .then(function (r) { setAuto({ en: r.enabled === true, ac: r.active || 0 }); noteEndedSessions(r.ended); bump() })
+    call<AutomationStatus>('taskboard.automation.set', { projectId: projId, enabled: !auto.en })
+      .then(function (r) {
+        setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) })
+        noteEndedSessions(r.ended); bump()
+      })
+      .catch(reportError)
+  }
+
+  /** DSH-28：改项目并发上限——即调 automation.set（enabled 带现值，只改 maxConcurrent） */
+  function setConcurrency(maxConcurrent: number): void {
+    call<AutomationStatus>('taskboard.automation.set', { projectId: projId, enabled: auto.en, maxConcurrent })
+      .then(function (r) {
+        setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) })
+        noteEndedSessions(r.ended); bump()
+      })
       .catch(reportError)
   }
 
@@ -469,6 +555,46 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
       {auto.en ? '● 自动派工：开' : '○ 自动派工：关'}
     </button>
   ) : null
+  // DSH-28：并发选择器（「并行 N」，1-8）——改选即调 automation.set；关闭自动派工时禁用
+  const concurrencySelector = projects.length > 0 ? (
+    <span
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+      title="自动派工并发 Worker 数（项目级）：N 个任务同一轮并行派工"
+    >
+      <span className="tb-sub">并行</span>
+      <Sel
+        value={String(auto.mc)}
+        options={CONCURRENCY_OPTIONS}
+        onChange={(v) => setConcurrency(Number(v))}
+        disabled={!auto.en}
+      />
+    </span>
+  ) : null
+
+  // ---- DSH-44：项目设置项清单（设置弹层渲染由本数组驱动）----
+  // 追加设置项的方式：在此数组追加一个 { key, title, desc, render } 条目即可——弹层按序渲染
+  // 标题/控件/说明，结构零改动；控件优先复用既有组件与动作（如 Sel + setConcurrency），
+  // 与头部控件共享同一状态源（auto），双入口天然同步。
+  const SETTING_ITEMS: SettingItem[] = [
+    {
+      key: 'autoConcurrency',
+      title: '自动派工并发',
+      // 说明固定含「项目级，N 个任务同一轮并行派工」；关闭时追加先开启指引（与头部选择器同规则）
+      desc: '项目级，N 个任务同一轮并行派工' + (auto.en ? '' : '；自动派工已关闭，请先在头部开启'),
+      render: () => {
+        // DSH-40 口径：旧 host 响应缺 maxConcurrent（配置不可用）→ 面板降级显示「—」不渲染控件
+        if (!auto.ok) return <span className="tb-sub">—</span>
+        return (
+          <Sel
+            value={String(auto.mc)}
+            options={CONCURRENCY_OPTIONS}
+            onChange={(v) => setConcurrency(Number(v))}
+            disabled={!auto.en}
+          />
+        )
+      },
+    },
+  ]
 
   // ---- 看板列 / 侧栏 / 抽屉 / 弹窗 ----
   const board = projects.length === 0 ? (
@@ -566,6 +692,7 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
             <button className="tb-btn" onClick={() => openCreate()}>＋ 任务</button>
             {modeSelector}
             {automationButton}
+            {concurrencySelector}
             <span className="tb-spacer" />
             <button
               className="tb-btn"
@@ -600,6 +727,39 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
                   >
                     助手
                   </button>
+                  {/* DSH-44：行右侧项目设置入口（margin-left:auto 推到最右）；设置是项目级的，
+                      无有效项目时禁用；再点一次收起 */}
+                  <button
+                    className={settingsOpen ? 'tb-left-gear on' : 'tb-left-gear'}
+                    title="项目设置"
+                    aria-label="项目设置"
+                    disabled={project === null}
+                    onClick={() => setSettingsOpen(!settingsOpen)}
+                  >
+                    <GearIcon />
+                  </button>
+                  {/* DSH-44：轻量设置弹层（挂在按钮下方的小 popover，看板浮层不关）——
+                      tb-set-bk 铺满视口承接「点弹层外关闭」，tb-setpanel z 更高保证面板内可交互；
+                      条目渲染由 SETTING_ITEMS 清单驱动（key/标题/控件/说明） */}
+                  {settingsOpen && project !== null && (
+                    <div className="tb-setwrap">
+                      <div className="tb-set-bk" onMouseDown={() => setSettingsOpen(false)} />
+                      <div className="tb-setpanel">
+                        <strong className="tb-set-h">项目设置</strong>
+                        {SETTING_ITEMS.map(function (item) {
+                          return (
+                            <div className="tb-set-item" key={item.key}>
+                              <div className="tb-set-row">
+                                <span className="tb-set-t">{item.title}</span>
+                                {item.render()}
+                              </div>
+                              <div className="tb-set-d">{item.desc}</div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
                 {chatVisible ? (
                   <ChatPanel
@@ -638,6 +798,8 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
                     tasks={projTasks}
                     defaultPresetName={defaultPresetName}
                     sessions={ctx.sessions}
+                    // DSH-40：项目 automation 配置投影（一键批准容量提示）；不可用（缺字段/拉取失败）传 null 静默跳过
+                    automation={auto.ok ? { enabled: auto.en, maxConcurrent: auto.mc } : null}
                     onClose={() => setDetId(null)}
                     onChanged={bump}
                     onActionError={reportError}

@@ -21,12 +21,19 @@ export function Sel(props: {
   value: string
   options: SelectOption[]
   onChange: (value: string) => void
+  /** 禁用态：触发按钮不可点（DSH-28：自动派工关闭时并发选择器置灰） */
+  disabled?: boolean
 }) {
-  const { value, options, onChange } = props
+  const { value, options, onChange, disabled } = props
   const [open, setOpen] = useState(false)
   const current = options.find((option) => option.value === value)
   const trigger = (
-    <button type="button" className={open ? 'tb-dd-t tb-o' : 'tb-dd-t'} onClick={() => setOpen(!open)}>
+    <button
+      type="button"
+      disabled={disabled === true}
+      className={open ? 'tb-dd-t tb-o' : 'tb-dd-t'}
+      onClick={() => setOpen(!open)}
+    >
       {current !== undefined ? current.label : '…'}
       <ArrowIcon />
     </button>

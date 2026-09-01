@@ -27,6 +27,17 @@ type ChatFeedItem =
 /** 会话列表行（host chat.status 返回；id 为元会话 id，poll/send 都用它） */
 type ChatSessionInfo = { id: string; title: string; createdAt: string; lastActiveAt: string; live: boolean }
 
+/** DSH-45：模型目录（host chat.models 返回，官方 buildModelCatalog 同形；membership 是 advisory） */
+type ChatModelEffort = { id: string; name: string; description?: string }
+type ChatModelEntry = { id: string; name: string; reasoning?: { efforts: ChatModelEffort[]; defaultEffort?: string } }
+type ChatModelGroup = { id: string; name: string; models: ChatModelEntry[] }
+type ChatModelCatalog = {
+  groups: ChatModelGroup[]
+  failures: Array<{ id: string; name: string; message: string }>
+  effective: { provider: string; model: string; reasoningEffort?: string } | null
+  custom: boolean
+}
+
 type ChatLine =
   | { role: 'user'; text: string }
   | { role: 'assistant'; text: string; streaming?: boolean }
@@ -84,6 +95,20 @@ function lastStreaming(lines: ChatLine[]): Extract<ChatLine, { role: 'assistant'
     if (line.role !== 'tool') return undefined
   }
   return undefined
+}
+
+/** DSH-45：目录内模型选项的 value 编解码（JSON 数组串，provider/model 含任意字符都不歧义） */
+function modelKey(provider: string, model: string): string {
+  return JSON.stringify([provider, model])
+}
+function parseModelKey(key: string): [string, string] | null {
+  try {
+    const arr = JSON.parse(key)
+    if (Array.isArray(arr) && arr.length === 2 && typeof arr[0] === 'string' && typeof arr[1] === 'string') {
+      return [arr[0], arr[1]]
+    }
+  } catch { /* 非目录键 */ }
+  return null
 }
 
 /** 一条 feed 条目合并进行视图（原位修改，调用方负责拷贝数组） */
@@ -154,6 +179,8 @@ export function ChatPanel(props: {
   // DSH-20 会话列表：当前查看的会话 + 全部会话（新建/切换/回看历史）
   const [sessions, setSessions] = useState<ChatSessionInfo[]>([])
   const [sessId, setSessId] = useState('')
+  // DSH-45：模型目录 + 当前生效选择（null = 未拉到/旧 host → 头部只读降级）
+  const [cat, setCat] = useState<ChatModelCatalog | null>(null)
   const sessIdRef = useRef('')
   const sinceRef = useRef(0)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -215,6 +242,65 @@ export function ChatPanel(props: {
     return function () { alive = false; stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, ctx])
+
+  // DSH-45：拉模型目录 + 当前生效选择（打开面板/切项目时一次；失败降级为只读回显，不崩溃）
+  useEffect(function () {
+    let alive = true
+    setCat(null)
+    call<ChatModelCatalog>('chat.models', { projectId })
+      .then(function (r) {
+        if (!alive || r === null || typeof r !== 'object') return
+        setCat({
+          groups: Array.isArray(r.groups) ? r.groups : [],
+          failures: Array.isArray(r.failures) ? r.failures : [],
+          effective: r.effective ?? null,
+          custom: r.custom === true,
+        })
+      })
+      .catch(function () { /* host 未就绪 / 旧 host 无此方法：保持只读降级 */ })
+    return function () { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId])
+
+  /** DSH-45：应用模型选择（「跟随主机」= 不带 provider/model 的清除调用；带档位模型附带默认档位） */
+  async function applyModel(key: string) {
+    if (cat === null) return
+    try {
+      if (key === '') {
+        const r = await call<{ effective?: ChatModelCatalog['effective'] }>('chat.setmodel', { projectId })
+        setCat({ ...cat, effective: r.effective ?? null, custom: false })
+        return
+      }
+      const pair = parseModelKey(key)
+      if (pair === null) return
+      const entry = cat.groups.find((gp) => gp.id === pair[0])?.models.find((m) => m.id === pair[1])
+      const efforts = entry?.reasoning?.efforts
+      const args: { projectId: string; provider: string; model: string; reasoningEffort?: string } = {
+        projectId, provider: pair[0], model: pair[1],
+      }
+      // 官方语义：新选择带档位时初始取 defaultEffort（无则首项）；不带档位 = 清除旧 effort
+      if (efforts !== undefined && efforts.length > 0) {
+        args.reasoningEffort = entry?.reasoning?.defaultEffort ?? efforts[0].id
+      }
+      const r = await call<{ effective?: ChatModelCatalog['effective'] }>('chat.setmodel', args)
+      setCat({ ...cat, effective: r.effective ?? null, custom: true })
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  /** DSH-45：应用推理等级改动（沿用当前自定义 provider/model，只换 effort） */
+  async function applyEffort(effortId: string) {
+    if (cat === null || cat.effective === null || !cat.custom) return
+    try {
+      const r = await call<{ effective?: ChatModelCatalog['effective'] }>('chat.setmodel', {
+        projectId, provider: cat.effective.provider, model: cat.effective.model, reasoningEffort: effortId,
+      })
+      setCat({ ...cat, effective: r.effective ?? null, custom: true })
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
 
   /** 切换查看的会话（下拉选择）：重置行视图，下一轮 poll 从零回放该会话 feed */
   function switchSession(id: string) {
@@ -297,6 +383,35 @@ export function ChatPanel(props: {
     onComposeTask(title, text)
   }
 
+  // ---- DSH-45：模型/等级选择器派生视图（catalog membership 是 advisory，目录外选择照官方口径回显实际值） ----
+  const eff = cat !== null ? cat.effective : null
+  const custom = cat !== null && cat.custom
+  const groups = cat !== null ? cat.groups : []
+  const hasCatalog = groups.length > 0
+  const selGroup = custom && eff !== null ? groups.find((gp) => gp.id === eff.provider) : undefined
+  const selModel = selGroup !== undefined && eff !== null ? selGroup.models.find((m) => m.id === eff.model) : undefined
+  const selEfforts = selModel?.reasoning?.efforts
+  /** 目录外自定义选择的合成键（渲染一条回显实际值的 option，保证 select 能选中） */
+  const CUSTOM_KEY = '__custom__'
+  const modelValue = !custom || eff === null ? '' : selModel !== undefined ? modelKey(eff.provider, eff.model) : CUSTOM_KEY
+  // 等级选择器仅当选中的自定义模型带档位时出现；选「跟随主机」/无档位模型时隐藏（host 侧清除 effort）
+  const showEffortSel = custom && eff !== null && selEfforts !== undefined && selEfforts.length > 0
+  const effortOptions = showEffortSel && selEfforts !== undefined && eff !== null
+    ? (eff.reasoningEffort === undefined || selEfforts.some((e2) => e2.id === eff.reasoningEffort)
+      ? selEfforts
+      : [...selEfforts, { id: eff.reasoningEffort, name: eff.reasoningEffort }])
+    : []
+  const effortValue = showEffortSel && selEfforts !== undefined && eff !== null
+    ? (eff.reasoningEffort ?? selModel?.reasoning?.defaultEffort ?? selEfforts[0].id)
+    : ''
+  // 目录不可用（groups 空）：当前生效选择的只读文本 + 失败提示 title
+  const roText = eff !== null
+    ? `${eff.provider} / ${eff.model}${eff.reasoningEffort !== undefined ? ` · ${eff.reasoningEffort}` : ''}`
+    : '跟随主机'
+  const roTitle = cat !== null && cat.failures.length > 0
+    ? `模型目录不可用：${cat.failures.map((f) => `${f.name}: ${f.message}`).join('；')}`
+    : '模型目录不可用（当前跟随 Host 模型选择）'
+
   const hasAssistant = lastAssistant() !== ''
   const empty = lines.length === 0
 
@@ -336,6 +451,44 @@ export function ChatPanel(props: {
         <span className={busy ? 'tbcc-dot busy' : 'tbcc-dot'} title={busy ? '回合进行中' : '空闲'} />
         <span className="tbcc-title" title={`规划助手 · ${projectName}`}>规划助手 · {projectName}</span>
         <span className="tbcc-spacer" />
+        {/* DSH-45：模型 + 推理等级选择器（项目级；改动即 chat.setmodel 保存并对活 Agent 即时生效）。
+            目录不可用时降级为只读文本 + 失败提示 title，不崩溃 */}
+        {hasCatalog ? (
+          <select
+            className="tbcc-modelSel"
+            value={modelValue}
+            title="规划助手模型（项目级；「跟随主机」= 用 Host 当前选择，与 Worker 派工模型互不影响）"
+            onChange={(e) => applyModel(e.target.value)}
+          >
+            <option value="">跟随主机（默认）</option>
+            {custom && eff !== null && selModel === undefined && (
+              <option value={CUSTOM_KEY}>{eff.provider} / {eff.model}</option>
+            )}
+            {groups.map(function (gp) {
+              return (
+                <optgroup key={gp.id} label={gp.name}>
+                  {gp.models.map(function (m) {
+                    return <option key={gp.id + '\u0000' + m.id} value={modelKey(gp.id, m.id)}>{m.name}</option>
+                  })}
+                </optgroup>
+              )
+            })}
+          </select>
+        ) : (
+          <span className="tbcc-modelRo" title={roTitle}>{roText}</span>
+        )}
+        {showEffortSel && (
+          <select
+            className="tbcc-effortSel"
+            value={effortValue}
+            title="推理等级（Max）"
+            onChange={(e) => applyEffort(e.target.value)}
+          >
+            {effortOptions.map(function (ef) {
+              return <option key={ef.id} value={ef.id}>{ef.name}</option>
+            })}
+          </select>
+        )}
         {/* 会话列表（DSH-20）：历史会话可回看，＋ 新建 AI 助手会话 */}
         <select
           className="tbcc-sessSel"

@@ -15,9 +15,13 @@
 // DSH-21 v2 宽限（竞态兜底）：仅当 get 不到 live Agent、而 resume 又撞上 persistence 的
 // "cannot prepare session while it is live"（sessions 注册表 live 但无 Agent）时，进入宽限
 // 窗口重试；超窗才回落全新会话并留系统评论说明。
+// DSH-28 并行派工：并发度是项目级配置（maxConcurrent，1-8）——autoTick 按「上限 − 活跃数 −
+// 派工中未认领数」的容量差额，一轮取多个最旧候选逐个 spawnWorker（默认 1 = 原串行行为）。
+// DSH-29 显式前置依赖：dependsOn 声明串行链——有未解除前置（非 done/canceled）的任务不进
+// 派工候选（并行 = 不声明依赖，串行 = depends_on 链），派工指令附带前置依赖清单与先做前置的要求。
 import { uuid, messageOf } from './validate'
-import { findProject } from './store'
-import { AUTO_MAX_PER_WORKSPACE, AUTO_CLAIM_PREFIX, WORKER_PRESET } from './types'
+import { findProject, automationConfigOf } from './store'
+import { AUTO_CLAIM_PREFIX, WORKER_PRESET } from './types'
 import type { Comment, HostFace, Task, TaskStore, WorkerAgentFace } from './types'
 import type { PresetRegistry } from './presets'
 import type { SessionLinker } from './sessions'
@@ -27,7 +31,7 @@ import type { SessionView } from './sessionview'
 export interface TaskScheduler {
   /** 某工作区当前处于 in_progress 且由 auto 会话认领的任务数（看板展示用） */
   autoActiveCount(projectId: string): number
-  /** 调度一轮：同步工作区与预设缓存，为开启自动派工的工作区挑选最旧 todo 派工 */
+  /** 调度一轮：同步工作区与预设缓存，为开启自动派工的工作区按容量差额（maxConcurrent − 活跃数）并行派工 */
   autoTick(): void
   /** dispose 全部活跃 Worker 会话（插件停止时由 index.ts 的 effect 调用） */
   disposeAll(): void
@@ -38,22 +42,36 @@ function buildNudge(task: Task): string {
   return `你的回合结束了，但任务 ${task.identifier} 仍是 in_progress 且未提交验收。请立即：先 taskboard_get 确认当前版本与你的工作成果，然后 taskboard_submit_review（附 verification 与 result_comment）；若确实无法完成则 taskboard_block 附原因。这是最后一步，不要做其他事。`
 }
 
-/** 子任务状态的中文标记（派工指令的依赖清单用） */
-const SUBTASK_STATUS_TAGS: Record<string, string> = {
+/** 关联任务状态的中文标记（派工指令的子任务/前置依赖清单共用） */
+const TASK_STATUS_TAGS: Record<string, string> = {
   backlog: '待批准', todo: '待认领', in_progress: '进行中', in_review: '待验收',
   blocked: '受阻', done: '已完成', canceled: '已取消',
 }
 
-/** DSH-14 返工：指令的「关联上下文」段——主任务归属 + 子任务依赖清单（子任务是依赖项，先执行子任务） */
-export function buildLinksSection(links: { parent: Task | null; subtasks: Task[] }): string[] {
+/** 指令「关联上下文」段的入参：主任务归属 + 子任务清单 + dependsOn 前置清单（DSH-29，可选兼容旧调用） */
+export interface TaskLinks {
+  parent: Task | null
+  subtasks: Task[]
+  /** 显式前置依赖（DSH-29）：缺省 = 无前置清单段落 */
+  dependsOn?: Task[]
+}
+
+/** DSH-14/29 返工：指令的「关联上下文」段——主任务归属 + 子任务依赖清单 + 前置依赖清单 */
+export function buildLinksSection(links: TaskLinks): string[] {
   const lines: string[] = []
   if (links.parent !== null) {
     lines.push(`- 主任务: ${links.parent.identifier} ${links.parent.title}（本任务是它的子任务；完成本任务并提交验收即可，主任务由人类统筹）`)
   }
   if (links.subtasks.length > 0) {
-    const rendered = links.subtasks.map((s) => `${s.identifier}［${SUBTASK_STATUS_TAGS[s.status] ?? s.status}］`).join('、')
+    const rendered = links.subtasks.map((s) => `${s.identifier}［${TASK_STATUS_TAGS[s.status] ?? s.status}］`).join('、')
     lines.push(`- 子任务（依赖项，共 ${links.subtasks.length} 个）: ${rendered}`)
     lines.push('- 子任务是本任务的依赖项，必须先完成全部子任务再收尾本任务；若发现仍有未完成的依赖子任务，先完成它们，确实无法完成时 taskboard_block 说明。')
+  }
+  // DSH-29：前置依赖（串行约束，非主/子关系）——清单带状态标记，并明确「先做前置，后做本任务」
+  if (links.dependsOn !== undefined && links.dependsOn.length > 0) {
+    const rendered = links.dependsOn.map((d) => `${d.identifier}［${TASK_STATUS_TAGS[d.status] ?? d.status}］`).join('、')
+    lines.push(`- 前置依赖（串行前置，共 ${links.dependsOn.length} 个）: ${rendered}`)
+    lines.push('- 前置依赖是本任务的串行前置（先做前置，后做本任务）；若发现仍有未完成的前置依赖，先完成它们，确实无法完成时 taskboard_block 说明。')
   }
   return lines
 }
@@ -68,8 +86,8 @@ const WORKER_NOTES = [
   '  用小标题/列表/粗体/表格组织内容，命令与输出放进代码块；禁止纯文本大段落糊成一团。',
 ]
 
-/** 派工指令（Worker 会话的第一条 user 消息）；links 提供时追加关联上下文（主任务/子任务依赖） */
-export function buildInstruction(task: Task, cwd: string, links?: { parent: Task | null; subtasks: Task[] }): string {
+/** 派工指令（Worker 会话的第一条 user 消息）；links 提供时追加关联上下文（主任务/子任务/前置依赖） */
+export function buildInstruction(task: Task, cwd: string, links?: TaskLinks): string {
   const body = [
     `你是 AIDO 自动化 Worker，独立完成下面这个任务。工作目录是 ${cwd}，请在该目录内完成所有文件操作。`,
     '',
@@ -142,7 +160,7 @@ export function buildReworkInstruction(
   task: Task,
   cwd: string,
   feedback: Array<{ author: string; body: string; system?: boolean }>,
-  links?: { parent: Task | null; subtasks: Task[] },
+  links?: TaskLinks,
 ): string {
   const body = [
     `你此前在本会话执行过任务 ${task.identifier}「${task.title}」并提交了验收，人类验收后把它打回待认领。请直接在本会话继续返工：你之前读过的文件、已做的修改和结论都还在上下文里，优先增量复用，不要重新读取大量文件或从头再做一遍。`,
@@ -172,8 +190,8 @@ export function buildReworkInstruction(
   return body.join('\n')
 }
 
-/** agent 默认模型选择的最小读取面 */
-interface ModelSelection { provider: string; model: string; reasoningEffort?: string }
+/** agent 默认模型选择的最小读取面（DSH-45 起导出：chat.ts 的项目级模型选择共用同形态） */
+export interface ModelSelection { provider: string; model: string; reasoningEffort?: string }
 
 /**
  * 读取 Host 当前模型选择并归一化（provider/model 必填非空，reasoningEffort 可选）；
@@ -231,31 +249,36 @@ interface WorkerHandle {
 }
 
 /**
- * 派工候选（纯函数，便于测试）：todo 且未被认领、且无未完成依赖子任务（依赖序）的任务中
- * 取最早创建的一个；没有则 null。DSH-14 返工：子任务是依赖项——先派子任务，依赖全部解除
- * （done/canceled）后主任务才进入候选。DSH-21 修复：isDeferred 命中的打回任务（续聊目标
- * 会话 live 且仍在宽限窗口内）本轮跳过，让同工作区其余任务先行。
+ * 派工候选（纯函数，便于测试）：todo 且未被认领、且无未完成依赖（子任务 ∪ dependsOn 前置）的
+ * 任务中按 createdAt 升序取最早的 limit 个（limit 缺省 1 = 现状「只取最旧一个」的行为）。
+ * DSH-14 返工：子任务是依赖项——先派子任务，依赖全部解除（done/canceled）后主任务才进入候选。
+ * DSH-29：dependsOn 前置同样按依赖序——前置未解除（非 done/canceled）的后继任务不进候选；
+ * 不声明 dependsOn 的任务互为并行候选（在 maxConcurrent 容量内同轮派工）。
+ * DSH-21 修复：isDeferred 命中的打回任务（续聊目标会话 live 且仍在宽限窗口内）本轮跳过，
+ * 让同工作区其余任务先行。DSH-28：limit = 项目容量差额，一轮可返回多个候选并行派工。
  */
 export function pickAutoEligibleTask(
   projectId: string,
   tasks: Task[],
-  hasOpenSubtasks: (taskId: string) => boolean,
+  hasOpenDependencies: (taskId: string) => boolean,
   isDeferred?: (task: Task) => boolean,
-): Task | null {
+  limit = 1,
+): Task[] {
   const eligible = tasks.filter((t) =>
-    t.projectId === projectId && t.status === 'todo' && t.claimedBy === null && !hasOpenSubtasks(t.id)
+    t.projectId === projectId && t.status === 'todo' && t.claimedBy === null && !hasOpenDependencies(t.id)
     && (isDeferred === undefined || !isDeferred(t)))
-  if (eligible.length === 0) return null
-  return eligible.reduce((oldest, t) => (t.createdAt < oldest.createdAt ? t : oldest))
+  // createdAt 升序（ISO 字符串字典序即时间序）：先到先派；slice(0, limit) 兜底非法 limit
+  eligible.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  return eligible.slice(0, Math.max(1, limit))
 }
 
 /**
- * 创建自动派工调度器。每个 autoTick 周期扫描开启自动派工的工作区，为最旧的未认领 todo
- * 任务 spawn 一个真实 Worker 会话（DSH-21：任务记录过 Worker 会话 id 的返工派工优先
- * agents.resume 续聊原会话；目标会话 live（人类在主界面打开）时进入宽限窗口，不派工也不
- * 回落，超窗才回落全新会话；resume 其他失败同样回落）；同一时刻派工中的任务用 autoPending
- * 去重，活跃 Worker 数受 AUTO_MAX_PER_WORKSPACE 限制。Worker 结束后统一 dispose 并向
- * sessionView 登记结束。
+ * 创建自动派工调度器。每个 autoTick 周期扫描开启自动派工的工作区，按项目并发配置
+ * （maxConcurrent，DSH-28）为最旧的未认领 todo 任务 spawn 真实 Worker 会话（DSH-21：
+ * 任务记录过 Worker 会话 id 的返工派工优先 agents.resume 续聊原会话；目标会话 live
+ * （人类在主界面打开）时进入宽限窗口，不派工也不回落，超窗才回落全新会话；resume 其他
+ * 失败同样回落）；同一时刻派工中的任务用 autoPending 去重，活跃 Worker 数受项目
+ * maxConcurrent 限制。Worker 结束后统一 dispose 并向 sessionView 登记结束。
  */
 export function createScheduler(deps: {
   g: HostFace
@@ -268,16 +291,16 @@ export function createScheduler(deps: {
   linker: SessionLinker
   sessionView: SessionView
   persist(): void
-  /** DSH-14 返工：任务是否存在未完成依赖子任务（依赖序——先执行子任务，再派主任务） */
-  hasOpenSubtasks(taskId: string): boolean
-  /** DSH-14 返工：任务的关联上下文（主任务 + 子任务清单），写进派工指令 */
-  relatedOf(task: Task): { parent: Task | null; subtasks: Task[] }
+  /** DSH-14/29：任务是否存在未完成依赖（未完成子任务 ∪ 未完成 dependsOn 前置——依赖序过滤） */
+  hasOpenDependencies(taskId: string): boolean
+  /** DSH-14/29：任务的关联上下文（主任务 + 子任务清单 + dependsOn 前置清单），写进派工指令 */
+  relatedOf(task: Task): { parent: Task | null; subtasks: Task[]; dependsOn: Task[] }
   /** DSH-21 修复：宽限超窗回落全新会话时在任务上留系统评论（可选；缺失只记日志） */
   addComment?(task: Task, author: string, body: string, isSystem: boolean): unknown
   /** DSH-21 修复：live 宽限窗口毫秒数（测试注入；默认 REWORK_LIVE_DEFER_MS） */
   liveDeferMs?: number
 }): TaskScheduler {
-  const { g, log, logErr, store, syncWorkspaces, projectPath, presets, linker, sessionView, persist, hasOpenSubtasks, relatedOf } = deps
+  const { g, log, logErr, store, syncWorkspaces, projectPath, presets, linker, sessionView, persist, hasOpenDependencies, relatedOf } = deps
   const liveDeferMs = deps.liveDeferMs ?? REWORK_LIVE_DEFER_MS
   const addComment = deps.addComment
   const autoHandles = new Map<string, WorkerHandle>()
@@ -299,9 +322,9 @@ export function createScheduler(deps: {
     ).length
   }
 
-  /** 挑选本项目最旧的未认领 todo 任务（先到先派，依赖序过滤见 pickAutoEligibleTask）；没有则返回 null */
-  function autoEligibleTask(projectId: string): Task | null {
-    return pickAutoEligibleTask(projectId, store.tasks, hasOpenSubtasks, reworkWaitsForLive)
+  /** 挑选本项目最旧的未认领 todo 任务（先到先派，依赖序过滤见 pickAutoEligibleTask）；最多 limit 个 */
+  function autoEligibleTasks(projectId: string, limit: number): Task[] {
+    return pickAutoEligibleTask(projectId, store.tasks, hasOpenDependencies, reworkWaitsForLive, limit)
   }
 
   /** DSH-21 v3：任务是否处于「竞态宽限」跳过态（供派工候选过滤）。
@@ -496,7 +519,13 @@ export function createScheduler(deps: {
     }
   }
 
-  /** 单轮调度：只对开启自动派工且项目仍存在的生效；容量满或任务派工中（autoPending）则跳过 */
+  /**
+   * 单轮调度：只对开启自动派工且项目仍存在的生效。DSH-28：并发度是项目级配置
+   * （maxConcurrent，1-8），容量 = 上限 − 活跃数 − 派工中未认领数；差额 > 0 时按差额
+   * 一轮取多个候选逐个 spawnWorker（同一轮内并行开出多个独立 Worker 会话）。
+   * autoPending 去重防止同一任务重复派工（Worker 认领是异步的，spawn 后、claim 前
+   * 任务仍是 todo 未认领，必须从容量里扣除，否则下轮会超发）；宽限跳过过滤保持不变。
+   */
   function autoTick(): void {
     syncWorkspaces()
     presets.refresh()
@@ -506,18 +535,22 @@ export function createScheduler(deps: {
       if (t === undefined || t.status !== 'todo') reworkLiveDefers.delete(id)
     }
     for (const projectId of Object.keys(store.automation)) {
-      if (store.automation[projectId] !== true) continue
+      const config = automationConfigOf(store, projectId)
+      if (!config.enabled) continue
       const known = store.projects.some((p) => p.id === projectId)
       if (!known) continue
-      if (autoActiveCount(projectId) >= AUTO_MAX_PER_WORKSPACE) continue
-      const task = autoEligibleTask(projectId)
-      if (task === null || autoPending.has(task.id)) continue
-      autoPending.add(task.id)
-      log(`taskboard: automation spawning worker for ${task.identifier} in ${projectPath(projectId)}`)
-      spawnWorker(task).then(
-        () => { autoPending.delete(task.id) },
-        () => { autoPending.delete(task.id) },
-      )
+      const pendingCount = store.tasks.filter((t) => autoPending.has(t.id) && t.projectId === projectId).length
+      const capacity = config.maxConcurrent - autoActiveCount(projectId) - pendingCount
+      if (capacity <= 0) continue
+      const candidates = autoEligibleTasks(projectId, capacity).filter((t) => !autoPending.has(t.id))
+      for (const task of candidates) {
+        autoPending.add(task.id)
+        log(`taskboard: automation spawning worker for ${task.identifier} in ${projectPath(projectId)}`)
+        spawnWorker(task).then(
+          () => { autoPending.delete(task.id) },
+          () => { autoPending.delete(task.id) },
+        )
+      }
     }
   }
 

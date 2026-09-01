@@ -3,6 +3,9 @@
  * 用法：node test/memtest.host.cjs
  * Host half 冒烟测试（RPC 栅栏 + 任务域 + agent 操作）：先用 esbuild 把 src 的
  * rpc/domain/agent 打成临时 CJS，再对真实代码跑断言。无需 DSH 运行时。
+ * DSH-43 整链行为证据：maxConcurrent=1 + 主任务一键批准含 2 个并行子任务——级联批准成功 +
+ * 真实调度器（createScheduler）每轮至多 1 个派工、主任务按依赖序最后派（client 侧 toast
+ * 容量告警在 memtest.client.cjs 的 DSH-43 段用真实构建产物断言）。
  *
  * 依赖：PATH 里有 esbuild（构建脚本同款解析顺序）。
  */
@@ -37,7 +40,7 @@ function bundleToTmp(entry, outfile) {
 }
 
 const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-host-test-'))
-const OUT = { rpc: bundleToTmp('rpc.ts', path.join(tmpdir, 'host-rpc.cjs')), domain: bundleToTmp('domain.ts', path.join(tmpdir, 'host-domain.cjs')), agent: bundleToTmp('agent.ts', path.join(tmpdir, 'host-agent.cjs')), sessionview: bundleToTmp('sessionview.ts', path.join(tmpdir, 'host-sessionview.cjs')), auto: bundleToTmp('auto.ts', path.join(tmpdir, 'host-auto.cjs')), chat: bundleToTmp('chat.ts', path.join(tmpdir, 'host-chat.cjs')), planner: bundleToTmp('planner.ts', path.join(tmpdir, 'host-planner.cjs')), tools: bundleToTmp('tools.ts', path.join(tmpdir, 'host-tools.cjs')) }
+const OUT = { rpc: bundleToTmp('rpc.ts', path.join(tmpdir, 'host-rpc.cjs')), domain: bundleToTmp('domain.ts', path.join(tmpdir, 'host-domain.cjs')), agent: bundleToTmp('agent.ts', path.join(tmpdir, 'host-agent.cjs')), sessionview: bundleToTmp('sessionview.ts', path.join(tmpdir, 'host-sessionview.cjs')), auto: bundleToTmp('auto.ts', path.join(tmpdir, 'host-auto.cjs')), store: bundleToTmp('store.ts', path.join(tmpdir, 'host-store.cjs')), chat: bundleToTmp('chat.ts', path.join(tmpdir, 'host-chat.cjs')), planner: bundleToTmp('planner.ts', path.join(tmpdir, 'host-planner.cjs')), tools: bundleToTmp('tools.ts', path.join(tmpdir, 'host-tools.cjs')) }
 const { createRpcHandler } = require(OUT.rpc)
 const { createSessionView, shapeTranscript } = require(OUT.sessionview)
 
@@ -314,14 +317,27 @@ async function rpc(method, args) {
     fixtureTask('task-dep-s', 'DSH-DS', '2026-08-29T00:01:00.000Z', { parentTaskId: 'task-dep-p' }),
     fixtureTask('task-dep-f', 'DSH-DF', '2026-08-29T00:02:00.000Z'),
   )
-  const hasOpenSub = (id) => domain.hasOpenSubtasks(id)
-  const picked = () => pickAutoEligibleTask('ws-1', store.tasks, hasOpenSub)?.id
-  check('派工依赖序：未完成的依赖子任务本身最先被派工（先执行子任务）', picked() === 'task-dep-s')
-  check('派工依赖序：有未完成依赖的主任务不进候选', picked() !== 'task-dep-p')
+  const hasOpenSub = (id) => domain.hasOpenDependencies(id)
+  const picked = () => pickAutoEligibleTask('ws-1', store.tasks, hasOpenSub).map((t) => t.id)
+  check('派工依赖序：未完成的依赖子任务本身最先被派工（先执行子任务）', picked()[0] === 'task-dep-s')
+  check('派工依赖序：有未完成依赖的主任务不进候选', !picked().includes('task-dep-p'))
   store.tasks.find((t) => t.id === 'task-dep-s').status = 'done'
-  check('依赖解除后主任务恢复派工资格（仍取最早）', picked() === 'task-dep-p')
+  check('依赖解除后主任务恢复派工资格（仍取最早）', picked()[0] === 'task-dep-p')
   check("派工依赖序：canceled 依赖同样解除阻塞（对照 'none' 顶层过滤不受影响）",
     domain.listTasks({ project_id: 'ws-1', parent_id: depParent.id }).total === 3)
+
+  // DSH-28：pickAutoEligibleTask 的 limit 参数——一轮可取 N 个最旧候选（默认 1 = 原行为）
+  store.tasks.push(
+    { ...fixtureTask('task-lim-1', 'DSH-L1', '2026-08-29T10:00:00.000Z'), projectId: 'ws-lim' },
+    { ...fixtureTask('task-lim-2', 'DSH-L2', '2026-08-29T10:01:00.000Z'), projectId: 'ws-lim' },
+    { ...fixtureTask('task-lim-3', 'DSH-L3', '2026-08-29T10:02:00.000Z'), projectId: 'ws-lim' },
+  )
+  check('DSH-28 候选：默认 limit=1 只取最旧一个（行为兼容）',
+    pickAutoEligibleTask('ws-lim', store.tasks, hasOpenSub).map((t) => t.id).join(',') === 'task-lim-1')
+  check('DSH-28 候选：limit=2 按 createdAt 升序取最旧两个',
+    JSON.stringify(pickAutoEligibleTask('ws-lim', store.tasks, hasOpenSub, undefined, 2).map((t) => t.id)) === '["task-lim-1","task-lim-2"]')
+  check('DSH-28 候选：limit 超过候选数返回全部',
+    pickAutoEligibleTask('ws-lim', store.tasks, hasOpenSub, undefined, 99).length === 3)
 
   const depBlockedTask = store.tasks.find((t) => t.id === 'task-dep-p')
   const instr = buildInstruction({ ...depBlockedTask, status: 'todo' }, '/tmp', domain.relatedOf(depBlockedTask))
@@ -397,7 +413,7 @@ async function rpc(method, args) {
     const makeRwScheduler = (tasks, comments, agentsDouble, opts = {}) => {
       const rwStore = {
         projects: [{ id: 'ws-rw', key: 'RW', name: 'rw', path: '/tmp/rw', workspaceId: 'rw', categories: [], createdAt: '' }],
-        tasks, comments, seq: {}, automation: { 'ws-rw': true },
+        tasks, comments, seq: {}, automation: { 'ws-rw': { enabled: true, maxConcurrent: 1 } },
       }
       const liveIds = opts.liveIds ?? null
       const commentRec = opts.commentRec ?? null
@@ -413,7 +429,7 @@ async function rpc(method, args) {
         linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
         sessionView: { isLive: (id) => liveIds !== null && liveIds.has(id), noteEnded() {}, recentlyEnded: () => [], owns: () => true, sessionInfo: async () => ({ found: true, running: false, openable: false }), transcript: async () => ({ found: false, running: false, entries: [] }) },
         persist() {},
-        hasOpenSubtasks: () => false,
+        hasOpenDependencies: () => false,
         relatedOf: () => ({ parent: null, subtasks: [] }),
         // DSH-21 修复：live 宽限 —— 系统评论记录 + 测试注入小窗口
         addComment: commentRec !== null ? (t, author, body, system) => { commentRec.push({ taskId: t.id, author, body, system }) } : undefined,
@@ -565,6 +581,341 @@ async function rpc(method, args) {
         && tOld.status === 'todo' && tOld.claimedBy === null
         && agents.rec.followups.length === 1
         && agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+    }
+  }
+
+  // ---- DSH-28 并行派工：项目级 maxConcurrent，容量差额一轮多派 ----
+  {
+    // 独立项目 fixture：全新 store + 只会 create 的 agents double（followup 即成功，不认领）
+    const capTask = (id, createdAt, extra = {}) => fixtureTask(id, id.toUpperCase(), createdAt, { projectId: 'ws-cap', ...extra })
+    const makeCapAgents = () => {
+      const rec = { created: [] }
+      return {
+        rec,
+        async create(o) { rec.created.push(o.sessionId); return { dispose() {}, agent: { followup() {}, whenIdle: async () => {} } } },
+      }
+    }
+    const makeCapScheduler = (automation, tasks, agents) => createScheduler({
+      g: {
+        agents,
+        agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'm1' }) },
+        agentPresets: { async mount() {} },
+      },
+      log: () => {}, logErr: () => {},
+      store: {
+        projects: [{ id: 'ws-cap', key: 'CAP', name: 'cap', path: '/tmp/cap', workspaceId: 'cap', categories: [], createdAt: '' }],
+        tasks, comments: [], seq: {}, automation,
+      },
+      syncWorkspaces() {}, projectPath: () => '/tmp/cap',
+      presets: { defaultId: 'standard', known: () => true, list: () => [], refresh() {}, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+      sessionView: { isLive: () => false, noteEnded() {}, recentlyEnded: () => [] },
+      persist() {},
+      hasOpenDependencies: () => false,
+      relatedOf: () => ({ parent: null, subtasks: [] }),
+    })
+    const settleCap = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
+    const capOn = (n) => ({ 'ws-cap': { enabled: true, maxConcurrent: n } })
+
+    // 1) 容量 2：一轮并行派 2 个（同一轮调度内各自 spawn 独立 Worker 会话），其余留待下轮
+    {
+      const tasks = [capTask('cap-a', '2026-08-31T00:00:01.000Z'), capTask('cap-b', '2026-08-31T00:00:02.000Z'), capTask('cap-c', '2026-08-31T00:00:03.000Z')]
+      const agents = makeCapAgents()
+      const scheduler = makeCapScheduler(capOn(2), tasks, agents)
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 容量 2：一轮并行派 2 个（同轮两个独立 Worker 会话）',
+        agents.rec.created.length === 2 && new Set(agents.rec.created).size === 2)
+      check('DSH-28 容量 2：按 createdAt 升序先派最旧两个，第三个留待下轮',
+        typeof tasks[0].sessionId === 'string' && typeof tasks[1].sessionId === 'string' && tasks[2].sessionId === null)
+      // 2) 容量满：活跃数达上限（in_progress + auto 认领）→ 不派
+      tasks[0].status = 'in_progress'; tasks[0].claimedBy = 'taskboard-auto-a'
+      tasks[1].status = 'in_progress'; tasks[1].claimedBy = 'taskboard-auto-b'
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 容量满：活跃数达 maxConcurrent 后一轮不派任何任务', agents.rec.created.length === 2 && tasks[2].sessionId === null)
+      // 3) 一个完成（in_review 清认领 → 活跃数回落到 1）→ 下一轮按差额补派
+      tasks[0].status = 'in_review'; tasks[0].claimedBy = null
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 活跃回落：下一轮按差额补派剩余最旧任务', agents.rec.created.length === 3 && tasks[2].sessionId !== undefined)
+    }
+    // 4) 容量 1（默认语义）：恢复串行——一轮只派 1 个；活跃占满不派，完成后才补派下一个
+    {
+      const tasks = [capTask('cap-s1', '2026-08-31T01:00:01.000Z'), capTask('cap-s2', '2026-08-31T01:00:02.000Z'), capTask('cap-s3', '2026-08-31T01:00:03.000Z')]
+      const agents = makeCapAgents()
+      const scheduler = makeCapScheduler(capOn(1), tasks, agents)
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 容量 1：一轮只派 1 个（与现状串行行为一致）',
+        agents.rec.created.length === 1 && typeof tasks[0].sessionId === 'string' && tasks[1].sessionId === null)
+      // Worker 认领后 in_progress（auto 认领）→ 容量占满
+      tasks[0].status = 'in_progress'; tasks[0].claimedBy = 'taskboard-auto-s1'
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 容量 1：Worker 进行中（容量满）时不派下一个', agents.rec.created.length === 1 && tasks[1].sessionId === null)
+      // 完成交验收（in_review 清认领）→ 活跃回落 → 下一轮补派
+      tasks[0].status = 'in_review'; tasks[0].claimedBy = null
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 容量 1：完成后下一轮按序补派下一个（串行推进）',
+        agents.rec.created.length === 2 && typeof tasks[1].sessionId === 'string' && tasks[2].sessionId === null)
+    }
+    // 5) 关闭开关：配置了并发也不派工
+    {
+      const tasks = [capTask('cap-off', '2026-08-31T02:00:01.000Z')]
+      const agents = makeCapAgents()
+      const scheduler = makeCapScheduler({ 'ws-cap': { enabled: false, maxConcurrent: 4 } }, tasks, agents)
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 关闭自动派工：enabled=false 时不派工', agents.rec.created.length === 0)
+    }
+    // 6) 兼容：内存残留旧 boolean 形态（未走 loadOnce 的场景）即读即归一，开关仍生效且并发默认 1
+    {
+      const tasks = [capTask('cap-lg1', '2026-08-31T03:00:01.000Z'), capTask('cap-lg2', '2026-08-31T03:00:02.000Z')]
+      const agents = makeCapAgents()
+      const scheduler = makeCapScheduler({ 'ws-cap': true }, tasks, agents)
+      scheduler.autoTick()
+      await settleCap()
+      check('DSH-28 兼容：旧 boolean 形态按开启处理且并发回落默认 1',
+        agents.rec.created.length === 1 && typeof tasks[0].sessionId === 'string' && tasks[1].sessionId === null)
+    }
+
+    // ---- DSH-28 RPC：automation 携带 maxConcurrent；set 接受可选 maxConcurrent（clamp 1-8）----
+    r = await rpc('taskboard.automation', { projectId: 'ws-1' })
+    check('DSH-28 automation：未配置项目返回默认配置（关、并发 1）',
+      r.body.ok === true && r.body.data.enabled === false && r.body.data.maxConcurrent === 1)
+    r = await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: true, maxConcurrent: 99 })
+    check('DSH-28 automation.set：越界 99 clamp 到 8', r.body.ok === true && r.body.data.enabled === true && r.body.data.maxConcurrent === 8)
+    check('DSH-28 automation.set：配置真实落 store（新形态）',
+      store.automation['ws-1'].enabled === true && store.automation['ws-1'].maxConcurrent === 8)
+    r = await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: true, maxConcurrent: 'x' })
+    check('DSH-28 automation.set：完全非法值（字符串）回落 1', r.body.ok === true && r.body.data.maxConcurrent === 1)
+    r = await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: true, maxConcurrent: 0 })
+    check('DSH-28 automation.set：下越界 0 clamp 到 1', r.body.ok === true && r.body.data.maxConcurrent === 1)
+    r = await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: true })
+    check('DSH-28 automation.set：maxConcurrent 缺省沿用现值（1）', r.body.ok === true && r.body.data.maxConcurrent === 1)
+    r = await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: true, maxConcurrent: 2 })
+    r = await rpc('taskboard.automation', { projectId: 'ws-1' })
+    check('DSH-28 automation：配置后读回 maxConcurrent=2 且开启', r.body.ok === true && r.body.data.enabled === true && r.body.data.maxConcurrent === 2)
+    await rpc('taskboard.automation.set', { projectId: 'ws-1', enabled: false }) // 还原：关闭 ws-1 自动派工，免影响后续断言
+
+    // ---- DSH-28 store：旧 boolean / 非法 maxConcurrent 落盘数据加载即归一化，persist 按新形态写出 ----
+    const { createStore } = require(OUT.store)
+    const files = new Map()
+    const fsDouble = {
+      async resolve(p) { return `mem://${p}` },
+      async readText(p) { if (!files.has(p)) throw new Error(`ENOENT: ${p}`); return files.get(p) },
+      async writeText(p, content) { files.set(p, content) },
+    }
+    files.set('mem://.dsh/taskboard-dynamic.json', JSON.stringify({
+      projects: [], tasks: [], comments: [], seq: {},
+      automation: {
+        'ws-legacy': true,
+        'ws-clamp': { enabled: true, maxConcurrent: 99 },
+        'ws-bad': { enabled: true, maxConcurrent: 'x' },
+        'ws-miss': { enabled: true },
+      },
+    }))
+    const storageG = {
+      get: (key) => (key === 'fs' ? fsDouble : undefined),
+      sandboxPolicy: { workspaceRoot: '/tmp/root' },
+      workspaceRegistry: { list: () => [] },
+    }
+    const storage = createStore(storageG, () => {}, () => {})
+    await storage.loaded
+    const cfg = storage.store.automation
+    check('DSH-28 store 归一化：旧 boolean → { enabled: true, maxConcurrent: 1 }',
+      cfg['ws-legacy'].enabled === true && cfg['ws-legacy'].maxConcurrent === 1)
+    check('DSH-28 store 归一化：越界 99 → 8、非法字符串 → 1、缺失 → 1',
+      cfg['ws-clamp'].maxConcurrent === 8 && cfg['ws-bad'].maxConcurrent === 1 && cfg['ws-miss'].maxConcurrent === 1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const persisted = JSON.parse(files.get('mem://.dsh/taskboard-dynamic.json'))
+    check('DSH-28 persist：按新对象形态写出（enabled + maxConcurrent）',
+      typeof persisted.automation['ws-legacy'] === 'object'
+      && persisted.automation['ws-legacy'].enabled === true && persisted.automation['ws-legacy'].maxConcurrent === 1
+      && persisted.automation['ws-clamp'].maxConcurrent === 8)
+  }
+
+  // ---- DSH-29 显式前置依赖 dependsOn：串行编排 + 并集环检测 + 视图/指令/工具链路 ----
+  {
+    // 串行链 fixture：A（todo）← B（todo，dependsOn A）；另起草一条 backlog 草稿 D 依赖 B
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '前置A（串行链）', startStatus: 'todo' })
+    const depA = r.body.data.task
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '后继B（串行链）', startStatus: 'todo', dependsOn: [depA.id] })
+    const depB = r.body.data.task
+    check('DSH-29 创建时声明 dependsOn（identifier/id 归一为 id 数组落库）',
+      r.body.ok === true && JSON.stringify(r.body.data.task.dependsOn) === JSON.stringify([depA.id]))
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '草稿D（backlog 带前置）', dependsOn: [depB.identifier] })
+    const depD = r.body.data.task
+    check('DSH-29 dependsOn 元素支持 identifier 引用且去重保序',
+      JSON.stringify(r.body.data.task.dependsOn) === JSON.stringify([depB.id]))
+
+    // 视图：快照带 dependsOn/dependsOnOpen；详情返回前置 RelatedTaskView（未完成排前）
+    r = await rpc('taskboard.snapshot', {})
+    const snapB29 = r.body.data.tasks.find((t) => t.id === depB.id)
+    check('DSH-29 快照任务带 dependsOn 与未解除计数 dependsOnOpen',
+      JSON.stringify(snapB29.dependsOn) === JSON.stringify([depA.id]) && snapB29.dependsOnOpen === 1)
+    // B 的前置 A 还是 todo（未解除）→ 详情清单 [A]；给 D 两个前置（一未完成一已取消）验证排序
+    r = await rpc('taskboard.task', { taskId: depB.id })
+    check('DSH-29 详情返回前置依赖 RelatedTaskView 清单',
+      r.body.data.dependsOn.length === 1 && r.body.data.dependsOn[0].id === depA.id
+      && r.body.data.dependsOn[0].identifier === depA.identifier && typeof r.body.data.dependsOn[0].status === 'string')
+    store.tasks.find((t) => t.id === depA.id).status = 'canceled' // canceled 同样解除依赖
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '草稿E（两个前置，一未完成一已取消）', startStatus: 'todo', dependsOn: [depA.id, depB.id] })
+    const depE = r.body.data.task
+    r = await rpc('taskboard.task', { taskId: depE.id })
+    check('DSH-29 详情前置清单按依赖序排列（未完成排前，canceled 沉底）',
+      r.body.data.dependsOn.length === 2 && r.body.data.dependsOn[0].id === depB.id && r.body.data.dependsOn[1].id === depA.id)
+    check('DSH-29 dependsOnOpen 计数 = 未解除前置数（canceled 不计入）',
+      r.body.data.task.dependsOnOpen === 1 && r.body.data.task.dependsOn.length === 2)
+
+    // 依赖闸门：前置未解除时认领/提交验收同拒 TASK_BLOCKED_BY_SUBTASKS（消息含前置编号）
+    let err29 = 'no'
+    try { agentOps.agentClaim({ task_id: depE.id, expected_version: depE.version }, { agent: { id: 'taskboard-auto-dep29' } }) } catch (e) { err29 = e }
+    check('DSH-29 前置未解除时认领被拒 TASK_BLOCKED_BY_SUBTASKS（消息含前置编号）',
+      err29.code === 'TASK_BLOCKED_BY_SUBTASKS' && err29.message.includes(depB.identifier) && err29.message.includes('前置依赖'))
+    // 提交验收同拒：fixture 把 depE 置为已认领 in_progress（模拟「认领后前置又出现未完成」的窗口）
+    const storeE = store.tasks.find((t) => t.id === depE.id)
+    storeE.status = 'in_progress'
+    storeE.claimedBy = 'taskboard-auto-dep29'
+    err29 = 'no'
+    try { agentOps.agentSubmitReview({ task_id: depE.id, expected_version: storeE.version, verification: 'v', result_comment: 'r' }, { agent: { id: 'taskboard-auto-dep29' } }) } catch (e) { err29 = e }
+    check('DSH-29 前置未解除时提交验收同拒 TASK_BLOCKED_BY_SUBTASKS', err29.code === 'TASK_BLOCKED_BY_SUBTASKS')
+    storeE.status = 'todo'
+    storeE.claimedBy = null
+
+    // 派工过滤：前置未解除的后继任务不进候选（前置自身照常可派——串行链靠它推进）；解除后恢复候选
+    const picked29 = () => pickAutoEligibleTask('ws-1', store.tasks, (id) => domain.hasOpenDependencies(id), undefined, 99).map((t) => t.id)
+    check('DSH-29 派工过滤：前置未解除的后继任务被跳过（前置 B 自身仍可派工）',
+      !picked29().includes(depE.id) && picked29().includes(depB.id))
+    store.tasks.find((t) => t.id === depB.id).status = 'done' // B 完成 → E 的全部前置解除（A canceled + B done）
+    check('DSH-29 前置 done 后解除：后继任务进入派工候选', picked29().includes(depE.id))
+    check('DSH-29 前置 canceled 同样解除阻塞（B done 后 E 无未完成依赖）', domain.hasOpenDependencies(depE.id) === false)
+
+    // 环检测：自环 / 互相成环 / 与 parentTaskId 混合成环，均拒 TASK_CYCLE
+    const vOf = (id) => store.tasks.find((t) => t.id === id).version
+    r = await rpc('taskboard.task.update', { taskId: depE.id, version: vOf(depE.id), dependsOn: [depE.id] })
+    check('DSH-29 dependsOn 自环被拒 TASK_CYCLE', r.body.ok === false && r.body.code === 'TASK_CYCLE')
+    r = await rpc('taskboard.task.update', { taskId: depB.id, version: vOf(depB.id), dependsOn: [depE.id] })
+    check('DSH-29 dependsOn 互相成环被拒 TASK_CYCLE', r.body.ok === false && r.body.code === 'TASK_CYCLE')
+    // 混环①：S 的主任务是 P，再让 P dependsOn S —— 沿 dependsOn 边 + 父边绕回自身
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '混环P' })
+    const cycP = r.body.data.task
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '混环S', parentTaskId: cycP.id })
+    const cycS = r.body.data.task
+    r = await rpc('taskboard.task.update', { taskId: cycP.id, version: vOf(cycP.id), dependsOn: [cycS.id] })
+    check('DSH-29 混合成环（子任务指主任务 + 主任务 dependsOn 子任务）被拒 TASK_CYCLE',
+      r.body.ok === false && r.body.code === 'TASK_CYCLE')
+    // 混环②（反向）：X dependsOn Y，再把 Y 的主任务设为 X —— resolveParentId 只沿父链检测不到，
+    // 由 applyFieldUpdate 的并集环断言兜底
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '混环X' })
+    const cycX = r.body.data.task
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '混环Y' })
+    const cycY = r.body.data.task
+    await rpc('taskboard.task.update', { taskId: cycX.id, version: vOf(cycX.id), dependsOn: [cycY.id] })
+    r = await rpc('taskboard.task.update', { taskId: cycY.id, version: vOf(cycY.id), parentTaskId: cycX.id })
+    check('DSH-29 混合成环（X dependsOn Y + Y 挂 X 为主任务）被拒 TASK_CYCLE',
+      r.body.ok === false && r.body.code === 'TASK_CYCLE')
+    // 非法输入：跨项目 / 未知 id / 非数组
+    r = await rpc('taskboard.task.update', { taskId: depE.id, version: vOf(depE.id), dependsOn: [foreign.id] })
+    check('DSH-29 跨项目前置被拒 TASK_INVALID_INPUT', r.body.ok === false && r.body.code === 'TASK_INVALID_INPUT')
+    r = await rpc('taskboard.task.update', { taskId: depE.id, version: vOf(depE.id), dependsOn: ['task-not-exist'] })
+    check('DSH-29 未知前置 id 被拒（TASK_NOT_FOUND，与 parentTaskId 链路一致）',
+      r.body.ok === false && r.body.code === 'TASK_NOT_FOUND')
+    r = await rpc('taskboard.task.update', { taskId: depE.id, version: vOf(depE.id), dependsOn: 'oops' })
+    check('DSH-29 非数组 dependsOn 被拒 TASK_INVALID_INPUT', r.body.ok === false && r.body.code === 'TASK_INVALID_INPUT')
+
+    // taskDelete 清理引用：删除前置后，引用方的 dependsOn 自动移除（清空归一 null）
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '待删前置' })
+    const delDep = r.body.data.task
+    r = await rpc('taskboard.task.create', { projectId: 'ws-1', title: '引用方', dependsOn: [delDep.id, depB.id] })
+    const refTask = r.body.data.task
+    r = await rpc('taskboard.task.delete', { taskId: delDep.id, version: delDep.version })
+    const refAfter = store.tasks.find((t) => t.id === refTask.id)
+    check('DSH-29 taskDelete 清理其他任务的 dependsOn 引用（清空归一 null）',
+      r.body.ok === true && refAfter.dependsOn.length === 1 && refAfter.dependsOn[0] === depB.id)
+
+    // 派工指令：关联上下文含前置依赖清单（编号 + 状态标记 + 先做前置要求）
+    store.tasks.find((t) => t.id === depB.id).status = 'done'
+    const instrTask = store.tasks.find((t) => t.id === refTask.id)
+    const instr29 = buildInstruction({ ...instrTask, status: 'todo' }, '/tmp', domain.relatedOf(instrTask))
+    check('DSH-29 派工指令含前置依赖清单（编号 + 状态标记 + 先做前置要求）',
+      instr29.includes('前置依赖（串行前置，共 1 个）') && instr29.includes(`${depB.identifier}［已完成］`)
+      && instr29.includes('先做前置，后做本任务'))
+    check('DSH-29 无前置时指令不追加前置清单段',
+      !buildInstruction({ ...instrTask, dependsOn: null }, '/tmp', { parent: null, subtasks: [], dependsOn: [] }).includes('前置依赖'))
+
+    // 行为证据：maxConcurrent=2 下串行链仍严格先派 A；独立任务 C 与 A 同轮并行派工
+    {
+      const store29 = {
+        projects: [{ id: 'ws-29', key: 'DEP', name: 'dep', path: '/tmp/dep', workspaceId: '29', categories: [], createdAt: '' }],
+        tasks: [
+          fixtureTask('dep-a', 'DEP-A', '2026-08-31T10:00:00.000Z', { projectId: 'ws-29' }),
+          fixtureTask('dep-b', 'DEP-B', '2026-08-31T10:01:00.000Z', { projectId: 'ws-29', dependsOn: ['dep-a'] }),
+          fixtureTask('dep-c', 'DEP-C', '2026-08-31T10:02:00.000Z', { projectId: 'ws-29' }),
+        ],
+        comments: [], seq: {}, automation: { 'ws-29': { enabled: true, maxConcurrent: 2 } },
+      }
+      const domain29 = require(OUT.domain).createDomain({ store: store29, persist() {}, presets })
+      const rec29 = { created: [] }
+      const sched29 = createScheduler({
+        g: {
+          agents: { async create(o) { rec29.created.push(o.sessionId); return { dispose() {}, agent: { followup() {}, whenIdle: async () => {} } } } },
+          agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'm1' }) },
+          agentPresets: { async mount() {} },
+        },
+        log: () => {}, logErr: () => {}, store: store29,
+        syncWorkspaces() {}, projectPath: () => '/tmp/dep',
+        presets: { defaultId: 'standard', known: () => true, list: () => [], refresh() {}, resolveWorkerPreset: async (w) => w || 'standard' },
+        linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+        sessionView: { isLive: () => false, noteEnded() {}, recentlyEnded: () => [] },
+        persist() {},
+        hasOpenDependencies: (id) => domain29.hasOpenDependencies(id),
+        relatedOf: (t) => domain29.relatedOf(t),
+      })
+      const settle29 = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
+      sched29.autoTick()
+      await settle29()
+      const bTask = store29.tasks.find((t) => t.id === 'dep-b')
+      check('DSH-29 行为证据：maxConcurrent=2 下串行链仍严格先派 A，B 被依赖过滤跳过',
+        rec29.created.length === 2 && bTask.sessionId === null && bTask.status === 'todo')
+      check('DSH-29 行为证据：独立任务 C 与 A 同轮并行派工（两个独立 Worker 会话）',
+        store29.tasks.find((t) => t.id === 'dep-a').sessionId !== undefined
+        && store29.tasks.find((t) => t.id === 'dep-c').sessionId !== undefined
+        && new Set(rec29.created).size === 2)
+      // 模拟 A 验收完成（依赖解除 + 活跃数回落）、C 被 Worker 认领进行中（占 1 容量，且不再是候选）
+      store29.tasks.find((t) => t.id === 'dep-a').status = 'done'
+      store29.tasks.find((t) => t.id === 'dep-a').claimedBy = null
+      store29.tasks.find((t) => t.id === 'dep-c').status = 'in_progress'
+      store29.tasks.find((t) => t.id === 'dep-c').claimedBy = 'taskboard-auto-x'
+      sched29.autoTick()
+      await settle29()
+      check('DSH-29 行为证据：前置 A 完成后下一轮补派 B（串行链推进）',
+        rec29.created.length === 3 && bTask.sessionId !== null)
+    }
+
+    // 规划助手工具链路：taskboard_draft(_update) 的 depends_on 参数落库正确
+    {
+      const { buildToolDefs } = require(OUT.tools)
+      const defs29 = buildToolDefs(domain, agentOps)
+      const draft29 = defs29.find((d) => d.name === 'taskboard_draft')
+      const draftUpd29 = defs29.find((d) => d.name === 'taskboard_draft_update')
+      const created29 = draft29.execute({ project_id: 'ws-1', title: '规划草稿（串行）', depends_on: [depE.id] })
+      check('DSH-29 taskboard_draft.depends_on 起草落库（backlog + id 数组）',
+        created29.task.status === 'backlog' && JSON.stringify(created29.task.dependsOn) === JSON.stringify([depE.id]))
+      store.tasks.find((t) => t.id === depB.id).status = 'todo' // 还原 B 为未完成，便于计数断言
+      const grown = draftUpd29.execute({ task_id: created29.task.id, expected_version: created29.task.version, depends_on: [depE.id, depB.id] })
+      check('DSH-29 draft_update 动态增前置（整表替换 + 未解除计数 2）',
+        JSON.stringify(grown.task.dependsOn) === JSON.stringify([depE.id, depB.id]) && grown.task.dependsOnOpen === 2)
+      const trimmed = draftUpd29.execute({ task_id: created29.task.id, expected_version: grown.task.version, depends_on: [depB.id] })
+      check('DSH-29 draft_update 动态删前置（只留一个）',
+        JSON.stringify(trimmed.task.dependsOn) === JSON.stringify([depB.id]) && trimmed.task.dependsOnOpen === 1)
+      const cleared = draftUpd29.execute({ task_id: created29.task.id, expected_version: trimmed.task.version, depends_on: [] })
+      check('DSH-29 draft_update 空数组清空全部前置（store 归一 null，视图为空清单计数 0）',
+        store.tasks.find((t) => t.id === created29.task.id).dependsOn === null
+        && Array.isArray(cleared.task.dependsOn) && cleared.task.dependsOn.length === 0
+        && cleared.task.dependsOnOpen === 0)
     }
   }
 
@@ -1057,6 +1408,54 @@ async function rpc(method, args) {
     check('board：绑定项目不存在时给人类引导且不抛错', renderBoardContext({ store: boardStore, projectId: 'ws-gone' }).includes('已不存在'))
   }
 
+  // ---- DSH-39：规划助手并发容量感知——board 实时注入 {enabled, maxConcurrent} + 起草标准容量告警规范 ----
+  {
+    const { plannerPrompt, renderBoardContext, automationCapacityLine } = require(OUT.planner)
+    const { buildToolDefs } = require(OUT.tools)
+    const mkCapStore = (automation) => ({
+      projects: [{ id: 'ws-cap', key: 'CAP', name: '容量项目', path: '/tmp/cap', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation,
+    })
+    // 1) 容量行注入：开启时携带实时并发上限
+    const capStore = mkCapStore({ 'ws-cap': { enabled: true, maxConcurrent: 2 } })
+    const capText = renderBoardContext({ store: capStore, projectId: 'ws-cap' })
+    check('DSH-39 board：开启时注入「自动派工: 开启，并发上限 2」实时容量行',
+      capText.includes('自动派工: 开启，并发上限 2')
+      && capText.includes('并行任务数超过并发上限会逐个执行（起草并行任务组前先对照）'))
+    // 2) 容量行注入：显式关闭 → 降级文案（关闭但保留上限事实，不臆造已开启）
+    const offText = renderBoardContext({ store: mkCapStore({ 'ws-cap': { enabled: false, maxConcurrent: 3 } }), projectId: 'ws-cap' })
+    check('DSH-39 board：关闭时降级为「自动派工: 关闭，并发上限 3」',
+      offText.includes('自动派工: 关闭，并发上限 3') && !offText.includes('开启，并发上限'))
+    // 3) 容量行注入：配置缺失 → 回落默认（关闭、并发 1）
+    const missText = renderBoardContext({ store: mkCapStore({}), projectId: 'ws-cap' })
+    check('DSH-39 board：配置缺失时降级为「自动派工: 未配置（默认关闭、并发上限 1）」',
+      missText.includes('自动派工: 未配置（默认关闭、并发上限 1）'))
+    // 4) automationCapacityLine 纯函数与 board 行一致；live store 改配置后同一步渲染即见新值
+    //   （aido:board 的 text 每模型步重算 → 人类中途调「并行 N」，助手起草时看到的就是新容量）
+    const before = automationCapacityLine({ store: capStore, projectId: 'ws-cap' })
+    capStore.automation['ws-cap'].maxConcurrent = 4
+    const after = renderBoardContext({ store: capStore, projectId: 'ws-cap' })
+    check('DSH-39 board：容量行随 live store 每步刷新（2 → 4 立即可见）',
+      before === '自动派工: 开启，并发上限 2' && after.includes('自动派工: 开启，并发上限 4'))
+    // 5) 行为证据（模拟「并发 1 + 起草 2 个并行任务」）：规划助手可见文本 = 静态人设 + 实时注入，
+    //   必须同时含「当前容量事实」与「并行组超限须在主任务描述开头写 ⚠ 告警」的起草规范，及串行链豁免
+    const seen = plannerPrompt('/tmp/cap') + '\n' + renderBoardContext({ store: mkCapStore({ 'ws-cap': { enabled: true, maxConcurrent: 1 } }), projectId: 'ws-cap' })
+    check('DSH-39 行为证据：并发 1 场景下助手可见文本含容量事实与并行组告警要求（⚠ 并发上限 N < 并行任务数 M）',
+      seen.includes('自动派工: 开启，并发上限 1')
+      && seen.includes('⚠ 当前项目并发上限 N < 并行任务数 M')
+      && seen.includes('请人类先在看板「并行 N」选择器调高，否则将逐个执行')
+      && seen.includes('必须在主任务描述开头')
+      && seen.includes('串行链（depends_on）按依赖逐个派工，不受容量影响，无需此提示'))
+    // 6) 起草工具 description 同步：draft 携带容量告警要求，draft_update 提及改编排时复查
+    const defs = buildToolDefs({}, {})
+    const draftDesc = defs.find((d) => d.name === 'taskboard_draft')?.description ?? ''
+    const draftUpdateDesc = defs.find((d) => d.name === 'taskboard_draft_update')?.description ?? ''
+    check('DSH-39 工具描述：taskboard_draft 含容量告警要求，draft_update 含改编排复查',
+      draftDesc.includes('Capacity rule (DSH-39)') && draftDesc.includes('自动派工容量')
+      && draftDesc.includes('⚠ 当前项目并发上限 N < 并行任务数 M') && draftDesc.includes('depends_on')
+      && draftUpdateDesc.includes('capacity warning rule'))
+  }
+
   // ---- DSH-20：规划助手起草工具（taskboard_draft / taskboard_draft_update）----
   {
     const { buildToolDefs } = require(OUT.tools)
@@ -1092,6 +1491,1483 @@ async function rpc(method, args) {
     // 官方 presentCall 覆盖既有任务板工具（DSH-20 工具官方面板）
     check('draft：既有任务板工具都有官方调用视图', defs.every((d) => d.name !== 'taskboard_list' || d.presentCall({}).title === '查看任务列表')
       && byName('taskboard_claim').presentCall({ task_id: 'T1' }).title === '认领任务 T1')
+  }
+
+  // ---- DSH-49：验收清单工具（taskboard_plan_acceptance）——规划助手专用 upsert 评论 + 提示固化 ----
+  {
+    const { createAgentOps } = require(OUT.agent)
+    const { buildToolDefs } = require(OUT.tools)
+    const { composePlanner, plannerPrompt, PLANNER_DENIED_TOOLS } = require(OUT.planner)
+    const accStore = {
+      projects: [{ id: 'ws-49', key: 'ACC', name: '验收项目', path: '/tmp/acc', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    const accDomain = require(OUT.domain).createDomain({ store: accStore, persist() {}, presets })
+    const accOps = createAgentOps({ store: accStore, persist() {}, domain: accDomain })
+    const PLANNER = { agent: { id: 'aido-chat-ws49-1-abcd1234' } } // 规划助手会话身份（CHAT_SESSION_PREFIX 前缀）
+    const WORKER = { agent: { id: 'taskboard-auto-worker-x' } }    // Worker 会话身份
+    const commentsOf = (taskId) => accStore.comments.filter((c) => c.taskId === taskId)
+    const row49 = (taskId) => accStore.tasks.find((t) => t.id === taskId)
+    let threw49 = 'no'
+
+    // fixture：起草主任务（backlog 即可写清单，与 taskboard_comment 同语义；起草自带 1 条系统评论）
+    const t49 = accDomain.draftTask({ projectId: 'ws-49', title: '验收协同主任务', description: 'desc' }).task
+    check('DSH-49 前置：起草任务 v1 且带 1 条系统评论', row49(t49.id).version === 1 && commentsOf(t49.id).length === 1)
+
+    // 1) 首次调用：追加「📋 验收清单」评论（kind 标记正确，标题固定在正文首行）
+    const r1 = accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: row49(t49.id).version, checklist: 'v1 清单内容' }, PLANNER)
+    const cmts1 = commentsOf(t49.id)
+    const cl1 = cmts1.find((c) => c.kind === 'acceptance-checklist')
+    check('DSH-49 首次调用追加「📋 验收清单」评论（kind 标记正确 + 作者署名会话 id + 非系统评论）',
+      cl1 !== undefined && cl1.body.startsWith('## 📋 验收清单') && cl1.body.includes('v1 清单内容')
+      && cl1.author === PLANNER.agent.id && cl1.system === false
+      && cmts1.length === 2 && r1.checklist.updated === false && r1.task.version === 2)
+
+    // 2) 二次调用：原位替换正文——评论总数不变、旧版本消失、id/位置/创建时间不变（更新走任务版本）
+    const cl1Id = cl1.id
+    const cl1At = cl1.at
+    const cl1Pos = cmts1.indexOf(cl1)
+    const r2 = accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: r1.task.version, checklist: 'v2 清单内容（更新）' }, PLANNER)
+    const cmts2 = commentsOf(t49.id)
+    const cl2 = cmts2.find((c) => c.kind === 'acceptance-checklist')
+    check('DSH-49 二次调用原位替换：总数不变、旧正文消失、id/位置/创建时间不变、updated=true',
+      cmts2.length === 2 && !cmts2.some((c) => c.body.includes('v1 清单内容'))
+      && cl2.body.includes('v2 清单内容（更新）') && cl2.id === cl1Id && cl2.at === cl1At
+      && cmts2.indexOf(cl2) === cl1Pos && r2.checklist.updated === true && r2.task.version === 3)
+
+    // 3) 守卫：Worker 会话 / 未署名调用拒 TASK_FORBIDDEN，且不产生任何副作用
+    threw49 = 'no'
+    try { accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: 3, checklist: 'worker 乱写' }, WORKER) } catch (e) { threw49 = e.code }
+    check('DSH-49 Worker 会话身份调用拒 TASK_FORBIDDEN', threw49 === 'TASK_FORBIDDEN')
+    threw49 = 'no'
+    try { accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: 3, checklist: '匿名调用' }) } catch (e) { threw49 = e.code }
+    check('DSH-49 未署名调用同样拒 TASK_FORBIDDEN', threw49 === 'TASK_FORBIDDEN')
+    check('DSH-49 被拒调用零副作用（评论数与版本都不动）',
+      commentsOf(t49.id).length === 2 && row49(t49.id).version === 3
+      && commentsOf(t49.id).find((c) => c.kind === 'acceptance-checklist').body.includes('v2 清单内容（更新）'))
+
+    // 4) 入参与 CAS：空 checklist 拒 TASK_INVALID_INPUT；旧版本拒 TASK_STALE_VERSION（与既有评论同款）
+    threw49 = 'no'
+    try { accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: 3, checklist: '   ' }, PLANNER) } catch (e) { threw49 = e.code }
+    check('DSH-49 空 checklist 拒 TASK_INVALID_INPUT', threw49 === 'TASK_INVALID_INPUT')
+    threw49 = 'no'
+    try { accOps.agentPlanAcceptance({ task_id: t49.id, expected_version: 1, checklist: '过期版本' }, PLANNER) } catch (e) { threw49 = e.code }
+    check('DSH-49 旧版本 CAS 拒 TASK_STALE_VERSION（对齐既有 taskboard_comment）', threw49 === 'TASK_STALE_VERSION')
+
+    // 5) 既有评论功能回归不变：agentComment 照常追加且不带 kind，upsert 只动清单评论
+    accOps.agentComment({ task_id: t49.id, expected_version: 3, body: '普通评论回归' }, PLANNER)
+    const cmts5 = commentsOf(t49.id)
+    check('DSH-49 既有评论功能回归不变（agentComment 正常追加、kind 只在清单评论上）',
+      cmts5.length === 3 && cmts5.some((c) => c.body === '普通评论回归' && c.kind === undefined)
+      && cmts5.filter((c) => c.kind === 'acceptance-checklist').length === 1)
+
+    // 6) upsert 按任务隔离：给另一任务写清单，互不影响
+    const t49b = accDomain.draftTask({ projectId: 'ws-49', title: '另一主任务' }).task
+    accOps.agentPlanAcceptance({ task_id: t49b.id, expected_version: row49(t49b.id).version, checklist: 'B 的清单' }, PLANNER)
+    check('DSH-49 upsert 按任务隔离（A/B 各保留一份清单）',
+      commentsOf(t49.id).filter((c) => c.kind === 'acceptance-checklist').length === 1
+      && commentsOf(t49b.id).filter((c) => c.kind === 'acceptance-checklist').length === 1
+      && commentsOf(t49b.id).find((c) => c.kind === 'acceptance-checklist').body.includes('B 的清单'))
+
+    // 7) 工具层接线：taskboard_plan_acceptance 已注册、描述含三段结构、execute 走 agentOps
+    const paTool = buildToolDefs(accDomain, accOps).find((d) => d.name === 'taskboard_plan_acceptance')
+    check('DSH-49 工具已注册且描述含清单三段结构关键词与 upsert 语义',
+      paTool !== undefined && paTool.description.includes('📋 验收清单')
+      && paTool.description.includes('最终产物想象') && paTool.description.includes('分步验收流程') && paTool.description.includes('分工')
+      && paTool.description.includes('acceptance-checklist') && paTool.description.includes('TASK_FORBIDDEN'))
+    check('DSH-49 presentCall 官方标题「写验收清单」', paTool.presentCall({ task_id: 'T9' }).title === '写验收清单 T9')
+    const viaTool = paTool.execute({ task_id: t49.id, expected_version: row49(t49.id).version, checklist: 'v3 经工具层写入' }, PLANNER)
+    check('DSH-49 工具层 execute 生效且 upsert 幂等（同类评论仍只有一份）',
+      viaTool.task.version === 5 && viaTool.checklist.updated === true
+      && commentsOf(t49.id).filter((c) => c.kind === 'acceptance-checklist').length === 1
+      && commentsOf(t49.id).find((c) => c.kind === 'acceptance-checklist').body.includes('v3 经工具层写入'))
+
+    // 8) 助手可见性：composePlanner 围栏不屏蔽本工具（对照：taskboard_comment 在屏蔽名单内）
+    const denied49 = []
+    const composed49 = composePlanner({
+      get(key) {
+        if (key === 'systemPrompt') return { section() {}, context() {} }
+        if (key === 'tools') return { restrict(f) { denied49.push(f.deny[0]) } }
+        return undefined
+      },
+      on() { return () => {} },
+    }, { cwd: '/tmp/acc', log: () => {}, logErr: () => {} })
+    check('DSH-49 composePlanner 围栏不屏蔽本工具（助手可见性）',
+      !PLANNER_DENIED_TOOLS.includes('taskboard_plan_acceptance')
+      && !composed49.denied.includes('taskboard_plan_acceptance')
+      && composed49.denied.includes('taskboard_comment'))
+
+    // 9) plannerPrompt 固化清单三段结构与起草/更新/裁决规则
+    const prompt49 = plannerPrompt('/tmp/acc')
+    check('DSH-49 plannerPrompt 含清单三段结构关键词与起草/更新/裁决规则',
+      prompt49.includes('最终产物想象') && prompt49.includes('分步验收流程') && prompt49.includes('分工')
+      && prompt49.includes('taskboard_plan_acceptance') && prompt49.includes('📋 验收清单')
+      && prompt49.includes('立即') && prompt49.includes('最新清单')
+      && prompt49.includes('人类亲验') && prompt49.includes('构建/静态检查'))
+  }
+
+  // ---- DSH-30：主任务一键批准（approve 级联迁移全部 backlog 后代 → 待认领） ----
+  {
+    // 独立 store + 独立 rpc handler：级联断言不污染主 fixture；domain persist 计数验证「一次收口」
+    const cascStore = {
+      projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    let domainPersists = 0
+    const cascDomain = require(OUT.domain).createDomain({ store: cascStore, persist() { domainPersists += 1 }, presets })
+    const cascHandler = createRpcHandler({ loaded: Promise.resolve(), store: cascStore, persist() {}, syncWorkspaces() {}, domain: cascDomain, scheduler, presets, sessionView })
+    const cascRpc = async (method, args) => {
+      const res = makeRes()
+      await cascHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    const mkTask = async (title, parentTaskId) => {
+      const r = await cascRpc('taskboard.task.create', { projectId: 'ws-1', title, startStatus: 'backlog', ...(parentTaskId !== undefined ? { parentTaskId } : {}) })
+      return r.data.task
+    }
+    const rowOf = (id) => cascStore.tasks.find((t) => t.id === id)
+
+    // 结构：M → A、B（backlog）、G（A 的孙代，backlog）、S-todo / S-inreview / S-done（非 backlog 应跳过）
+    const m = await mkTask('主任务 M')
+    const a = await mkTask('子任务 A', m.id)
+    const b = await mkTask('子任务 B', m.id)
+    const g = await mkTask('孙任务 G', a.id)
+    const sTodo = await mkTask('已批准子任务', m.id)
+    const sInReview = await mkTask('验收中子任务', m.id)
+    const sDone = await mkTask('已完成子任务', m.id)
+    // 造非 backlog 后代（fixture 造数直接置状态；真实路径由人类权威迁移产生）
+    rowOf(sTodo.id).status = 'todo'
+    rowOf(sInReview.id).status = 'in_review'
+    rowOf(sInReview.id).claimedBy = 'taskboard-auto-x'
+    rowOf(sDone.id).status = 'done'
+
+    const versionsBefore = new Map(cascStore.tasks.map((t) => [t.id, t.version]))
+    const persistsBefore = domainPersists
+    // RPC 全参透传（rpc.ts 无字段白名单）：cascade 经 taskboard.task.transition 直达 domain
+    const resp = await cascRpc('taskboard.task.transition', { taskId: m.id, version: m.version, action: 'approve', cascade: true })
+    const moved = resp.ok === true ? resp.data.cascade : []
+    const skipped = resp.ok === true ? resp.data.skipped : []
+    check('DSH-30 级联：主任务 approve 成功，返回恒含 cascade/skipped 明细字段',
+      resp.ok === true && resp.data.task.status === 'todo' && Array.isArray(moved) && Array.isArray(skipped))
+    check('DSH-30 级联：2 个 backlog 子任务 + 1 个 backlog 孙代全部迁移 todo（from/to 记录 + id/identifier/title）',
+      moved.length === 3
+      && moved.every((x) => typeof x.id === 'string' && typeof x.identifier === 'string' && typeof x.title === 'string')
+      && moved.some((x) => x.id === a.id && x.from === 'backlog' && x.to === 'todo')
+      && moved.some((x) => x.id === b.id && x.from === 'backlog' && x.to === 'todo')
+      && moved.some((x) => x.id === g.id && x.from === 'backlog' && x.to === 'todo'))
+    check('DSH-30 级联：todo/in_review/done 后代跳过且列于 skipped（原状态记录）',
+      skipped.length === 3
+      && skipped.every((x) => typeof x.identifier === 'string' && typeof x.title === 'string')
+      && skipped.some((x) => x.id === sTodo.id && x.status === 'todo')
+      && skipped.some((x) => x.id === sInReview.id && x.status === 'in_review')
+      && skipped.some((x) => x.id === sDone.id && x.status === 'done'))
+    check('DSH-30 级联：主任务与 3 个迁移后代各自 version+1，跳过后代版本不动',
+      cascStore.tasks.every((t) => ([m.id, a.id, b.id, g.id].includes(t.id)
+        ? t.version === versionsBefore.get(t.id) + 1
+        : t.version === versionsBefore.get(t.id))))
+    check('DSH-30 级联：迁移后代 claimedBy 清空（含孙代，落在待认领列即被任何会话可认领）',
+      [a, b, g].every((t) => rowOf(t.id).claimedBy === null && rowOf(t.id).status === 'todo'))
+    check('DSH-30 级联：每个迁移后代带系统评论「随主任务 … 一键批准 → 待认领」',
+      [a, b, g].every((t) => cascStore.comments.some((c) => c.taskId === t.id && c.system === true
+        && c.body.includes(`随主任务 ${m.identifier} 一键批准 → 待认领`))))
+    check('DSH-30 级联：跳过的后代不写系统评论', [sTodo, sInReview, sDone].every((t) => !cascStore.comments.some((c) => c.taskId === t.id)))
+    check('DSH-30 级联：一次 persist() 收口（整次级联迁移恰好落盘一次）', domainPersists === persistsBefore + 1)
+
+    // 子任务自身 approve 不级联：不带 cascade 参数——即使自己有 backlog 后代也不动它们
+    const m2 = await mkTask('主任务 N')
+    const c2 = await mkTask('子任务 N1', m2.id)
+    const g2 = await mkTask('孙任务 N2', c2.id)
+    const resp2 = await cascRpc('taskboard.task.transition', { taskId: c2.id, version: c2.version, action: 'approve' })
+    check('DSH-30 缺省 approve：仅自身迁移，主任务/孙代保持 backlog，cascade/skipped 为空数组（字段保持返回）',
+      resp2.ok === true && resp2.data.task.status === 'todo'
+      && rowOf(m2.id).status === 'backlog' && rowOf(g2.id).status === 'backlog'
+      && Array.isArray(resp2.data.cascade) && resp2.data.cascade.length === 0
+      && Array.isArray(resp2.data.skipped) && resp2.data.skipped.length === 0)
+    // cascade=false 显式关闭：与缺省行为一致
+    const resp2b = await cascRpc('taskboard.task.transition', { taskId: m2.id, version: rowOf(m2.id).version, action: 'approve', cascade: false })
+    check('DSH-30 cascade=false：行为与缺省一致（主任务自身迁移，孙代不动）',
+      resp2b.ok === true && resp2b.data.task.status === 'todo'
+      && rowOf(g2.id).status === 'backlog' && resp2b.data.cascade.length === 0 && resp2b.data.skipped.length === 0)
+    // DSH-41：cascade 仅随 approve/cancel/reopen/accept 生效——unblock/return_todo 携带直接拒绝
+    //（实现取向：不静默忽略，与注释/README 一致；深层断言见下方 DSH-41 专段）
+    const resp3 = await cascRpc('taskboard.task.transition', { taskId: m2.id, version: rowOf(m2.id).version, action: 'unblock', cascade: true })
+    check('DSH-41 cascade 白名单：unblock 携带 cascade 拒 TASK_INVALID_INPUT（错误信息列出支持动作）',
+      resp3.ok === false && resp3.code === 'TASK_INVALID_INPUT' && rowOf(m2.id).status === 'todo'
+      && ['approve', 'cancel', 'reopen', 'accept'].every((k) => resp3.message.includes(k)))
+
+    // 防御性 visited：存量脏数据 parentTaskId 成环（正常 domain 路径造不出，人类改挂/DSH-29 前的旧数据防御）
+    // 造环：R 的 parent 指向 X、X 指向 Y、Y 指回 R——级联展开必须不挂死
+    const r0 = await mkTask('环主任务 R')
+    const x = await mkTask('环 X', r0.id)
+    const y = await mkTask('环 Y', x.id)
+    rowOf(r0.id).parentTaskId = x.id
+    rowOf(x.id).parentTaskId = y.id
+    rowOf(y.id).parentTaskId = r0.id
+    const resp4 = await cascRpc('taskboard.task.transition', { taskId: r0.id, version: rowOf(r0.id).version, action: 'approve', cascade: true })
+    check('DSH-30 防御性 visited：环数据级联不挂死，环上 backlog 后代正常迁移',
+      resp4.ok === true && resp4.data.cascade.length === 2
+      && rowOf(x.id).status === 'todo' && rowOf(y.id).status === 'todo')
+  }
+
+  // ---- DSH-41：级联泛化（cascade 扩展到 cancel / reopen / accept） ----
+  {
+    // 独立 store + 独立 rpc handler：persist 计数验证每个级联动作「一次收口」
+    const cascStore = {
+      projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    let domainPersists = 0
+    const cascDomain = require(OUT.domain).createDomain({ store: cascStore, persist() { domainPersists += 1 }, presets })
+    const cascHandler = createRpcHandler({ loaded: Promise.resolve(), store: cascStore, persist() {}, syncWorkspaces() {}, domain: cascDomain, scheduler, presets, sessionView })
+    const cascRpc = async (method, args) => {
+      const res = makeRes()
+      await cascHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    // startStatus 直接建 todo（createTask 合法起始态）；非 todo 起始态由 fixture 直改（同 DSH-30 段约定）
+    const mkTask = async (title, parentTaskId) => {
+      const r = await cascRpc('taskboard.task.create', { projectId: 'ws-1', title, startStatus: 'todo', ...(parentTaskId !== undefined ? { parentTaskId } : {}) })
+      return r.data.task
+    }
+    const rowOf = (id) => cascStore.tasks.find((t) => t.id === id)
+
+    // 场景 1：级联 cancel——主任务(todo) + 2 todo 子任务 + 1 in_progress 孙代全部取消；done 后代跳过
+    const mc = await mkTask('批量取消主任务 MC')
+    const ca = await mkTask('取消子任务 CA', mc.id)
+    const cb = await mkTask('取消子任务 CB', mc.id)
+    const cg = await mkTask('取消孙任务 CG', ca.id)
+    const cd = await mkTask('已完成后代 CD', cb.id)
+    rowOf(cg.id).status = 'in_progress'
+    rowOf(cg.id).claimedBy = 'taskboard-auto-w1'
+    rowOf(cd.id).status = 'done'
+    const versC = new Map(cascStore.tasks.map((t) => [t.id, t.version]))
+    const persistsBefore = domainPersists
+    const respCancel = await cascRpc('taskboard.task.transition', { taskId: mc.id, version: mc.version, action: 'cancel', cascade: true })
+    const movedC = respCancel.ok === true ? respCancel.data.cascade : []
+    check('DSH-41 级联 cancel：主任务 todo → canceled，返回恒含 cascade/skipped 明细字段',
+      respCancel.ok === true && respCancel.data.task.status === 'canceled' && Array.isArray(movedC) && Array.isArray(respCancel.data.skipped))
+    check('DSH-41 级联 cancel：2 个 todo 子任务 + 1 个 in_progress 孙代全部迁移 canceled（from 记录原状态）',
+      movedC.length === 3
+      && movedC.some((x) => x.id === ca.id && x.from === 'todo' && x.to === 'canceled')
+      && movedC.some((x) => x.id === cb.id && x.from === 'todo' && x.to === 'canceled')
+      && movedC.some((x) => x.id === cg.id && x.from === 'in_progress' && x.to === 'canceled'))
+    check('DSH-41 级联 cancel：done 后代进 skipped（原状态记录，status 不变）',
+      respCancel.data.skipped.length === 1
+      && respCancel.data.skipped.some((x) => x.id === cd.id && x.status === 'done')
+      && rowOf(cd.id).status === 'done')
+    check('DSH-41 级联 cancel：主任务与 3 个迁移后代 status=canceled、version+1、claimedBy 清空（in_progress 后代取消即终态，与单任务取消一致）',
+      [mc, ca, cb, cg].every((t) => rowOf(t.id).status === 'canceled'
+        && rowOf(t.id).version === versC.get(t.id) + 1 && rowOf(t.id).claimedBy === null))
+    check('DSH-41 级联 cancel：每个迁移后代带系统评论「随主任务 X-XX 一键取消」',
+      [ca, cb, cg].every((t) => cascStore.comments.some((c) => c.taskId === t.id && c.system === true
+        && c.body.includes(`随主任务 ${mc.identifier} 一键取消`))))
+    check('DSH-41 级联 cancel：跳过后代不写评论、版本不动；整次级联恰一次 persist() 收口',
+      !cascStore.comments.some((c) => c.taskId === cd.id)
+      && rowOf(cd.id).version === versC.get(cd.id)
+      && domainPersists === persistsBefore + 1)
+
+    // 场景 2：级联 reopen——主任务(canceled) 与 done/canceled 后代全部重开为 todo；活跃后代跳过
+    const mr = await mkTask('批量重开主任务 MR')
+    const ra = await mkTask('已完成子任务 RA', mr.id)
+    const rb = await mkTask('已取消子任务 RB', mr.id)
+    const rt = await mkTask('进行中后代 RT', mr.id)
+    rowOf(mr.id).status = 'canceled'
+    rowOf(ra.id).status = 'done'
+    rowOf(rb.id).status = 'canceled'
+    rowOf(rt.id).status = 'in_progress'
+    const versR = new Map(cascStore.tasks.map((t) => [t.id, t.version]))
+    const respReopen = await cascRpc('taskboard.task.transition', { taskId: mr.id, version: rowOf(mr.id).version, action: 'reopen', cascade: true })
+    const movedR = respReopen.ok === true ? respReopen.data.cascade : []
+    check('DSH-41 级联 reopen：主任务 canceled → todo；done/canceled 后代全部重开 todo（from 原状态记录）',
+      respReopen.ok === true && respReopen.data.task.status === 'todo'
+      && movedR.length === 2
+      && movedR.some((x) => x.id === ra.id && x.from === 'done' && x.to === 'todo')
+      && movedR.some((x) => x.id === rb.id && x.from === 'canceled' && x.to === 'todo')
+      && rowOf(ra.id).status === 'todo' && rowOf(rb.id).status === 'todo')
+    check('DSH-41 级联 reopen：in_progress 后代进 skipped；重开迁移 version+1、带系统评论「一键重开」',
+      respReopen.data.skipped.length === 1
+      && respReopen.data.skipped.some((x) => x.id === rt.id && x.status === 'in_progress')
+      && rowOf(rt.id).status === 'in_progress' && rowOf(rt.id).version === versR.get(rt.id)
+      && [ra, rb].every((t) => rowOf(t.id).version === versR.get(t.id) + 1
+        && cascStore.comments.some((c) => c.taskId === t.id && c.system === true
+          && c.body.includes(`随主任务 ${mr.identifier} 一键重开`))))
+
+    // 场景 3：级联 accept——主任务(in_review) 与 in_review 后代（含孙代）全部验收通过 → done；done 后代跳过
+    const ma = await mkTask('批量验收主任务 MA')
+    const aa = await mkTask('验收子任务 AA', ma.id)
+    const ab = await mkTask('验收子任务 AB', ma.id)
+    const ag = await mkTask('验收孙任务 AG', aa.id)
+    const ad = await mkTask('已完成后代 AD', ab.id)
+    rowOf(ma.id).status = 'in_review'
+    rowOf(aa.id).status = 'in_review'
+    rowOf(aa.id).claimedBy = 'taskboard-auto-w2'
+    rowOf(ab.id).status = 'in_review'
+    rowOf(ag.id).status = 'in_review'
+    rowOf(ag.id).claimedBy = 'taskboard-auto-w3'
+    rowOf(ad.id).status = 'done'
+    const versA = new Map(cascStore.tasks.map((t) => [t.id, t.version]))
+    const respAccept = await cascRpc('taskboard.task.transition', { taskId: ma.id, version: rowOf(ma.id).version, action: 'accept', cascade: true })
+    const movedA = respAccept.ok === true ? respAccept.data.cascade : []
+    check('DSH-41 级联 accept：主任务 in_review → done，in_review 后代（含孙代）全部验收通过',
+      respAccept.ok === true && respAccept.data.task.status === 'done'
+      && movedA.length === 3
+      && movedA.some((x) => x.id === aa.id && x.from === 'in_review' && x.to === 'done')
+      && movedA.some((x) => x.id === ab.id && x.from === 'in_review' && x.to === 'done')
+      && movedA.some((x) => x.id === ag.id && x.from === 'in_review' && x.to === 'done'))
+    check('DSH-41 级联 accept：done 后代跳过；验收迁移 version+1、claimedBy 清空（Worker 会话交还）',
+      respAccept.data.skipped.length === 1 && respAccept.data.skipped.some((x) => x.id === ad.id && x.status === 'done')
+      && [ma, aa, ab, ag].every((t) => rowOf(t.id).status === 'done'
+        && rowOf(t.id).version === versA.get(t.id) + 1 && rowOf(t.id).claimedBy === null)
+      && rowOf(ad.id).version === versA.get(ad.id) && rowOf(ad.id).status === 'done')
+    check('DSH-41 级联 accept：每个迁移后代带系统评论「一键验收」',
+      [aa, ab, ag].every((t) => cascStore.comments.some((c) => c.taskId === t.id && c.system === true
+        && c.body.includes(`随主任务 ${ma.identifier} 一键验收`))))
+
+    // 场景 4：unblock / return_todo 不支持级联——携带 cascade 拒 TASK_INVALID_INPUT（错误信息列支持动作），
+    // 不带 cascade 的单任务操作行为不变
+    const mb = await mkTask('受阻主任务 MB')
+    rowOf(mb.id).status = 'blocked'
+    const respUnblock = await cascRpc('taskboard.task.transition', { taskId: mb.id, version: rowOf(mb.id).version, action: 'unblock', cascade: true })
+    check('DSH-41 cascade 白名单：unblock 携带 cascade 拒 TASK_INVALID_INPUT（错误信息列出 approve/cancel/reopen/accept，任务保持 blocked）',
+      respUnblock.ok === false && respUnblock.code === 'TASK_INVALID_INPUT'
+      && ['approve', 'cancel', 'reopen', 'accept'].every((k) => respUnblock.message.includes(k))
+      && rowOf(mb.id).status === 'blocked')
+    const respUnblockPlain = await cascRpc('taskboard.task.transition', { taskId: mb.id, version: rowOf(mb.id).version, action: 'unblock' })
+    check('DSH-41 unblock 不带 cascade：行为不变（blocked → todo，cascade/skipped 为空数组）',
+      respUnblockPlain.ok === true && respUnblockPlain.data.task.status === 'todo'
+      && respUnblockPlain.data.cascade.length === 0 && respUnblockPlain.data.skipped.length === 0)
+    const mr2 = await mkTask('验收中任务 MR2')
+    rowOf(mr2.id).status = 'in_review'
+    const respReturn = await cascRpc('taskboard.task.transition', { taskId: mr2.id, version: rowOf(mr2.id).version, action: 'return_todo', cascade: true })
+    check('DSH-41 cascade 白名单：return_todo 携带 cascade 同样拒 TASK_INVALID_INPUT（任务保持 in_review）',
+      respReturn.ok === false && respReturn.code === 'TASK_INVALID_INPUT' && rowOf(mr2.id).status === 'in_review')
+
+    // 场景 5：环数据防御对泛化后的级联同样生效——cancel 级联在父链成环的存量脏数据上不挂死
+    const r2 = await mkTask('环主任务 R2')
+    const x2 = await mkTask('环 X2', r2.id)
+    const y2 = await mkTask('环 Y2', x2.id)
+    rowOf(r2.id).parentTaskId = x2.id
+    rowOf(x2.id).parentTaskId = y2.id
+    rowOf(y2.id).parentTaskId = r2.id
+    const respCycle = await cascRpc('taskboard.task.transition', { taskId: r2.id, version: rowOf(r2.id).version, action: 'cancel', cascade: true })
+    check('DSH-41 防御性 visited：cancel 级联遇环数据不挂死，环上 todo 后代正常取消',
+      respCycle.ok === true && respCycle.data.cascade.length === 2
+      && rowOf(x2.id).status === 'canceled' && rowOf(y2.id).status === 'canceled')
+  }
+
+  // ---- DSH-43：整链行为证据——maxConcurrent=1 + 主任务一键批准含 2 个并行子任务 ----
+  // 全链路走真实代码：RPC 级联批准（domain.humanTransition cascade）→ 真实调度器（createScheduler
+  // 容量差额派工）。断言：批准成功（主任务 + 2 个并行子任务全部迁到待认领）+ 调度器行为与容量一致
+  // （容量 1 下每轮至多 1 个派工；主任务作为聚合收尾被依赖序闸门排到最后）。client 侧的容量告警
+  // toast 由 memtest.client.cjs 的 DSH-43 段用真实构建产物断言，这里锁定 host 数据侧事实。
+  {
+    const chainStore = {
+      projects: [{ id: 'ws-chain', key: 'CHN', name: 'chain', path: '/tmp/chain', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: { 'ws-chain': { enabled: true, maxConcurrent: 1 } },
+    }
+    const chainDomain = require(OUT.domain).createDomain({ store: chainStore, persist() {}, presets })
+    const chainHandler = createRpcHandler({ loaded: Promise.resolve(), store: chainStore, persist() {}, syncWorkspaces() {}, domain: chainDomain, scheduler, presets, sessionView })
+    const chainRpc = async (method, args) => {
+      const res = makeRes()
+      await chainHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    const cmk = async (title, parentTaskId) => {
+      const r = await chainRpc('taskboard.task.create', { projectId: 'ws-chain', title, startStatus: 'backlog', ...(parentTaskId !== undefined ? { parentTaskId } : {}) })
+      return r.data.task
+    }
+    const crow = (id) => chainStore.tasks.find((t) => t.id === id)
+
+    // 主任务 + 2 个并行子任务（不声明 dependsOn = 并行候选，同挂主任务）
+    const m = await cmk('聚合主任务')
+    const p1 = await cmk('并行子任务一', m.id)
+    const p2 = await cmk('并行子任务二', m.id)
+    check('DSH-43 链路前置：2 个并行子任务同挂主任务且均无 dependsOn（并行候选）',
+      chainStore.tasks.filter((t) => t.parentTaskId === m.id).length === 2
+      && [p1, p2].every((t) => crow(t.id).dependsOn === null && crow(t.id).status === 'backlog'))
+
+    // 第 1 环：一键批准（cascade）——批准成功，主任务 + 2 个并行子任务全部进待认领
+    const respA = await chainRpc('taskboard.task.transition', { taskId: m.id, version: m.version, action: 'approve', cascade: true })
+    check('DSH-43 批准成功：cascade 批准把主任务与 2 个并行子任务全部迁到待认领（无跳过）',
+      respA.ok === true && respA.data.task.status === 'todo'
+      && respA.data.cascade.length === 2 && respA.data.skipped.length === 0
+      && [p1, p2].every((t) => crow(t.id).status === 'todo' && crow(t.id).claimedBy === null))
+
+    // 第 2 环：容量事实——待认领数 3（主任务 1 + 并行子任务 2）> 项目并发上限 1，
+    // 即 client 容量告警（DSH-40 文案）的触发条件在真实 host 响应上成立
+    check('DSH-43 容量事实：待认领任务数 3 > 项目并发上限 1（client 容量告警的触发条件成立）',
+      1 + respA.data.cascade.length === 3 && chainStore.automation['ws-chain'].maxConcurrent === 1)
+
+    // 第 3 环：真实调度器——容量 1 下每轮至多 1 个派工；主任务被依赖序闸门排到最后
+    const chainAgents = { created: [] }
+    const chainScheduler = createScheduler({
+      g: {
+        agents: { async create(o) { chainAgents.created.push(o.sessionId); return { dispose() {}, agent: { followup() {}, whenIdle: async () => {} } } } },
+        agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'm1' }) },
+        agentPresets: { async mount() {} },
+      },
+      log: () => {}, logErr: () => {},
+      store: chainStore,
+      syncWorkspaces() {}, projectPath: () => '/tmp/chain',
+      presets: { defaultId: 'standard', known: () => true, list: () => [], refresh() {}, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+      sessionView: { isLive: () => false, noteEnded() {}, recentlyEnded: () => [] },
+      persist() {},
+      hasOpenDependencies: (id) => chainDomain.hasOpenDependencies(id),
+      relatedOf: (t) => chainDomain.relatedOf(t),
+    })
+    const settleChain = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms))
+    chainScheduler.autoTick()
+    await settleChain()
+    check('DSH-43 调度：容量 1 第一轮只派 1 个（最旧的并行子任务一），不超发',
+      chainAgents.created.length === 1 && typeof crow(p1.id).sessionId === 'string'
+      && !crow(p2.id).sessionId && !crow(m.id).sessionId)
+    // Worker 认领（in_progress + auto 认领）→ 容量占满，第二轮派工 0 个
+    crow(p1.id).status = 'in_progress'
+    crow(p1.id).claimedBy = crow(p1.id).sessionId
+    chainScheduler.autoTick()
+    await settleChain()
+    check('DSH-43 调度：Worker 进行中容量占满，第二轮派工 0 个（每轮至多 1 个派工）',
+      chainAgents.created.length === 1 && !crow(p2.id).sessionId)
+    // 子任务一交验收（in_review 清认领）→ 活跃回落，第三轮按差额补派子任务二
+    crow(p1.id).status = 'in_review'
+    crow(p1.id).claimedBy = null
+    chainScheduler.autoTick()
+    await settleChain()
+    check('DSH-43 调度：子任务一交验收后第三轮按差额补派子任务二（仍是每轮 1 个）',
+      chainAgents.created.length === 2 && typeof crow(p2.id).sessionId === 'string')
+    // 并行子任务二进行中 → 主任务（聚合收尾）仍被依赖序闸门挡住
+    crow(p1.id).status = 'done'
+    crow(p2.id).status = 'in_progress'
+    crow(p2.id).claimedBy = crow(p2.id).sessionId
+    check('DSH-43 依赖闸门：并行子任务未完成时主任务不进派工候选（聚合收尾语义）',
+      !pickAutoEligibleTask('ws-chain', chainStore.tasks, (id) => chainDomain.hasOpenDependencies(id), undefined, 99).some((t) => t.id === m.id))
+    crow(p2.id).status = 'done'
+    crow(p2.id).claimedBy = null
+    chainScheduler.autoTick()
+    await settleChain()
+    check('DSH-43 调度：两个并行子任务完成后主任务最后被派工（四轮累计 3 派，每轮至多 1 个）',
+      chainAgents.created.length === 3 && typeof crow(m.id).sessionId === 'string'
+      && crow(p1.id).status === 'done' && crow(p2.id).status === 'done')
+  }
+
+  // ---- DSH-45：规划助手模型配置——项目级「模型 + Max 推理等级」，独立于 Worker 派工模型 ----
+  {
+    const { createChatAdvisor, normalizeChatModelSelection } = require(OUT.chat)
+    // 归一化纯函数：trim 采纳、effort 仅非空串保留（空串/非串视为无档位）、坏数据 undefined
+    check('DSH-45 归一化：provider/model trim 采纳且 effort 非空串保留', (() => {
+      const s = normalizeChatModelSelection({ provider: ' a ', model: ' b ', reasoningEffort: ' max ' })
+      return s !== undefined && s.provider === 'a' && s.model === 'b' && s.reasoningEffort === 'max'
+    })())
+    check('DSH-45 归一化：effort 空串/非串视为无档位（不落字段）', (() => {
+      const s1 = normalizeChatModelSelection({ provider: 'a', model: 'b', reasoningEffort: '  ' })
+      const s2 = normalizeChatModelSelection({ provider: 'a', model: 'b', reasoningEffort: 3 })
+      return s1 !== undefined && s1.reasoningEffort === undefined && s2 !== undefined && s2.reasoningEffort === undefined
+    })())
+    check('DSH-45 归一化：非对象/空 provider/缺 model 一律 undefined（hydrate 坏数据丢弃口径）',
+      normalizeChatModelSelection(null) === undefined && normalizeChatModelSelection('junk') === undefined
+      && normalizeChatModelSelection({ provider: '', model: 'b' }) === undefined
+      && normalizeChatModelSelection({ provider: 'a' }) === undefined)
+
+    // stub llm 服务（官方 buildModelCatalog 配方消费面）：prov-a 两模型（一带档位/一无档位），prov-b 拉取抛错
+    const llmDouble = {
+      async listProviders() { return [{ id: 'prov-a', name: 'Provider A' }, { id: 'prov-b', name: 'Provider B' }] },
+      async listModels(pid) {
+        if (pid === 'prov-a') return [{ id: 'model-efforts', name: 'Efforts 模型' }, { id: 'model-plain', name: 'Plain 模型' }]
+        throw new Error('prov-b boom')
+      },
+      async resolveModelInfo(pid, mid) {
+        if (pid === 'prov-a' && mid === 'model-efforts') {
+          return { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }], defaultEffort: 'max' } }
+        }
+        return {}
+      },
+    }
+    /** host double：捕获 agents.create 入参与 setup 事件钩子；host/llm/fs 可按场景覆写 */
+    const makeG = (opts = {}) => {
+      const g = {
+        created: [], disposed: 0, sent: [], handlers: null, lastListener: null,
+        get(key) {
+          if (key === 'fs') return 'fs' in opts ? opts.fs : undefined
+          if (key === 'llm') return 'llm' in opts ? opts.llm : llmDouble
+          return undefined
+        },
+        agents: { async create(o) {
+          g.created.push(o)
+          const handlers = {}
+          g.handlers = handlers
+          await o.setup({
+            get(key) {
+              if (key === 'systemPrompt') return { section() {}, context() {} }
+              if (key === 'tools') return { restrict() {} }
+              return undefined
+            },
+            on(event, fn) { handlers[event] = fn; return () => {} },
+          })
+          return { dispose() { g.disposed++ }, agent: { session: {}, followup(m) { g.sent.push(m) }, whenIdle: async () => {}, cancel() {} } }
+        } },
+        agentDefaultModel: { currentSelection: () => ('host' in opts ? opts.host : { provider: 'host-p', model: 'host-m' }) },
+        agentPresets: { async mount() {} },
+        sessionTitle: { rename() {} },
+        tools: { get: () => undefined },
+        on(event, fn) { if (event === 'session/event') g.lastListener = fn; return () => {} },
+        effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+      }
+      return g
+    }
+    const mkAdvisor = (g) => createChatAdvisor({
+      g, log: () => {}, logErr: () => {},
+      store: { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} },
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
+    /** 驱动 installModelSelection 注册的钩子：assemble（记快照）→ request（覆写请求头） */
+    const drive = async (handlers) => {
+      const assembled = await handlers['system-prompt/assemble']('e', 'c', async () => ({ variables: { old: 1 } }))
+      const req = await handlers['agent/request']('e', async () => ({ provider: 'orig', model: 'orig' }))
+      return { assembled, req }
+    }
+
+    // 1) chat.models 三形态：正常目录 / 单 provider 失败 / llm 缺失 / listProviders 失败
+    {
+      const g = makeG()
+      const chat = mkAdvisor(g)
+      let r = await chat.models({ projectId: 'ws-1' })
+      const effortsModel = r.groups.length > 0 ? r.groups[0].models.find((m) => m.id === 'model-efforts') : null
+      check('DSH-45 models：正常目录按 provider 分组且带推理档位（efforts + defaultEffort）',
+        r.groups.length === 1 && r.groups[0].name === 'Provider A' && r.groups[0].models.length === 2
+        && effortsModel !== null && effortsModel.reasoning.efforts.length === 2
+        && effortsModel.reasoning.efforts[0].id === 'low' && effortsModel.reasoning.defaultEffort === 'max')
+      check('DSH-45 models：无档位模型不带 reasoning 字段',
+        r.groups[0].models.find((m) => m.id === 'model-plain').reasoning === undefined)
+      check('DSH-45 models：单 provider 失败进 failures 不拖垮其余分组（不炸）',
+        r.failures.length === 1 && r.failures[0].id === 'prov-b' && r.failures[0].message.includes('boom'))
+      check('DSH-45 models：effective/custom 照常返回（未配置 = Host 选择 + custom false）',
+        r.effective !== null && r.effective.provider === 'host-p' && r.effective.model === 'host-m' && r.custom === false)
+      // 目录外自定义选择照实回显（catalog membership 是 advisory）
+      await chat.setmodel({ projectId: 'ws-1', provider: 'out-cat', model: 'ghost-model', reasoningEffort: 'max' })
+      r = await chat.models({ projectId: 'ws-1' })
+      check('DSH-45 models：目录外自定义选择照实回显（advisory 口径）',
+        r.custom === true && r.effective.provider === 'out-cat' && r.effective.model === 'ghost-model')
+      // llm 服务缺失：目录降级为空，effective/custom 照常
+      const chatNoLlm = mkAdvisor(makeG({ llm: undefined }))
+      r = await chatNoLlm.models({ projectId: 'ws-1' })
+      check('DSH-45 models：llm 缺失降级（groups/failures 空 + effective 照常）',
+        r.groups.length === 0 && r.failures.length === 0 && r.effective !== null && r.effective.model === 'host-m' && r.custom === false)
+      // listProviders 整体失败：同样降级为空、不抛错
+      const chatBadLlm = mkAdvisor(makeG({ llm: { listProviders: async () => { throw new Error('llm down') }, listModels() { return [] }, resolveModelInfo() { return {} } } }))
+      r = await chatBadLlm.models({ projectId: 'ws-1' })
+      check('DSH-45 models：listProviders 失败整目录降级为空且不抛错',
+        r.groups.length === 0 && r.failures.length === 0 && r.effective.provider === 'host-p')
+    }
+
+    // 2) 活 ref 原地更新 + 官方清除语义 + 创建钉住/清除回退 + status 生效回显
+    {
+      const g = makeG()
+      const chat = mkAdvisor(g)
+      await chat.send({ projectId: 'ws-1', text: '你好' })
+      check('DSH-45 创建：未配置时跟随 Host（agentOptions 用 Host 选择，现状不变）',
+        g.created.length === 1 && g.created[0].agentOptions.provider === 'host-p' && g.created[0].agentOptions.model === 'host-m')
+      const sm = await chat.setmodel({ projectId: 'ws-1', provider: 'prov-a', model: 'model-efforts', reasoningEffort: 'max' })
+      check('DSH-45 setmodel：保存含 effort 并返回生效选择与 custom',
+        sm.custom === true && sm.effective.provider === 'prov-a' && sm.effective.model === 'model-efforts' && sm.effective.reasoningEffort === 'max')
+      let view = await drive(g.handlers)
+      check('DSH-45 活 ref：setmodel 后 assemble 钩子注入新 provider/model（不重启会话）',
+        view.assembled.variables.provider === 'prov-a' && view.assembled.variables.model === 'model-efforts' && view.assembled.variables.old === 1)
+      check('DSH-45 活 ref：setmodel 后 request 钩子覆写 provider/model/effort',
+        view.req.provider === 'prov-a' && view.req.model === 'model-efforts' && view.req.reasoningEffort === 'max')
+      // 官方清除语义：换到无档位模型、不带 effort → 旧 effort 被清除
+      await chat.setmodel({ projectId: 'ws-1', provider: 'prov-a', model: 'model-plain' })
+      view = await drive(g.handlers)
+      check('DSH-45 官方清除语义：选无档位模型后旧 effort 被清除',
+        view.req.model === 'model-plain' && view.req.reasoningEffort === undefined)
+      // 清除自定义（缺省 provider/model）：活 ref 回退创建时钉住的 Host 选择
+      const clr = await chat.setmodel({ projectId: 'ws-1' })
+      check('DSH-45 setmodel：清除恢复「跟随主机」并返回 Host 生效值',
+        clr.custom === false && clr.effective.provider === 'host-p' && clr.effective.model === 'host-m')
+      view = await drive(g.handlers)
+      check('DSH-45 活 ref：清除后回退创建时钉住的值',
+        view.req.provider === 'host-p' && view.req.model === 'host-m' && view.req.reasoningEffort === undefined)
+      const st = chat.status({ projectId: 'ws-1' })
+      check('DSH-45 status：顺带返回 effective/custom（清除后 custom=false）',
+        st.custom === false && st.effective.provider === 'host-p')
+    }
+
+    // 3) 创建路径：无 Host 无自定义维持 CHAT_UNAVAILABLE；有项目级自定义则 Host 缺失也创建成功
+    {
+      const g = makeG({ host: null })
+      const chat = mkAdvisor(g)
+      let err = null
+      try { await chat.send({ projectId: 'ws-1', text: '两者都缺' }) } catch (e) { err = e }
+      check('DSH-45 创建：无 Host 无自定义维持 CHAT_UNAVAILABLE（不回归）',
+        err !== null && err.code === 'CHAT_UNAVAILABLE' && g.created.length === 0)
+      await chat.setmodel({ projectId: 'ws-1', provider: 'prov-a', model: 'model-efforts', reasoningEffort: 'max' })
+      await chat.send({ projectId: 'ws-1', text: '自定义兜底' })
+      check('DSH-45 创建：Host 缺失但有项目级自定义选择时创建成功且用自定义',
+        g.created.length === 1 && g.created[0].agentOptions.provider === 'prov-a' && g.created[0].agentOptions.model === 'model-efforts')
+    }
+
+    // 4) 落盘 v4：写出含 modelSelections；v3 旧文件全跟随主机；坏数据归一化丢弃
+    {
+      const files = new Map()
+      const fsD = {
+        async resolve(p) { return `mem://${p}` },
+        async readText(p) { if (!files.has(p)) throw new Error(`ENOENT: ${p}`); return files.get(p) },
+        async writeText(p, content) { files.set(p, content) },
+      }
+      const gA = makeG({ fs: fsD })
+      const chatA = mkAdvisor(gA)
+      await chatA.setmodel({ projectId: 'ws-1', provider: 'prov-a', model: 'model-efforts', reasoningEffort: 'max' })
+      chatA.saveTick()
+      await settle()
+      const blob = JSON.parse(files.get('mem://.dsh/taskboard-chat.json'))
+      check('DSH-45 落盘：v4 写出含 modelSelections（项目级选择含 effort 原样）',
+        blob.version === 4 && blob.modelSelections !== undefined
+        && blob.modelSelections['ws-1'].provider === 'prov-a' && blob.modelSelections['ws-1'].reasoningEffort === 'max')
+      // v3 旧文件：无 modelSelections 字段 → 全部「跟随主机」，hydrate 不崩
+      files.set('mem://.dsh/taskboard-chat.json', JSON.stringify({ version: 3, sessions: {} }))
+      const chatB = mkAdvisor(makeG({ fs: fsD }))
+      await settle()
+      const stB = chatB.status({ projectId: 'ws-1' })
+      check('DSH-45 落盘：v3 旧文件 hydrate 不崩且全部视为跟随主机',
+        stB.custom === false && stB.effective.provider === 'host-p' && stB.effective.model === 'host-m')
+      // 坏数据：非对象 / 空 provider / 缺 model 逐条丢弃，好数据照常恢复
+      files.set('mem://.dsh/taskboard-chat.json', JSON.stringify({ version: 4, modelSelections: {
+        bad1: 'junk', bad2: { provider: '', model: 'x' }, bad3: { provider: 'p' }, 'ws-1': { provider: 'ok', model: 'm2' },
+      } }))
+      const chatC = mkAdvisor(makeG({ fs: fsD }))
+      await settle()
+      const stC = chatC.status({ projectId: 'ws-1' })
+      check('DSH-45 落盘：坏数据（非对象/空 provider/缺 model）归一化丢弃，好数据照常恢复',
+        stC.custom === true && stC.effective.provider === 'ok' && stC.effective.model === 'm2'
+        && chatC.status({ projectId: 'bad1' }).custom === false && chatC.status({ projectId: 'bad3' }).custom === false)
+    }
+
+    // 5) RPC 路由：chat.setmodel 保存/清除/非法输入拒绝（真实 createRpcHandler 全链）
+    {
+      const g = makeG()
+      const rpcStore = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+      const rpcChat = createChatAdvisor({
+        g, log: () => {}, logErr: () => {}, store: rpcStore, projectPath: () => '/tmp/proj',
+        presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+        linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+      })
+      const handler45 = createRpcHandler({
+        loaded: Promise.resolve(), store: rpcStore, persist() {}, syncWorkspaces() {},
+        domain, scheduler, presets, sessionView, chat: rpcChat,
+      })
+      const call45 = async (method, args) => {
+        const res = makeRes()
+        await handler45(makeReq({ method, args }), res)
+        return JSON.parse(res.body)
+      }
+      let r = await call45('chat.setmodel', { projectId: 'ws-1', provider: ' prov-a ', model: 'model-efforts', reasoningEffort: 'max' })
+      check('DSH-45 RPC setmodel：保存含 effort（非空串 trim 采纳）',
+        r.ok === true && r.data.custom === true && r.data.effective.provider === 'prov-a' && r.data.effective.reasoningEffort === 'max')
+      r = await call45('chat.setmodel', { projectId: 'ws-1' })
+      check('DSH-45 RPC setmodel：清除不传 provider 恢复跟随主机', r.ok === true && r.data.custom === false && r.data.effective.provider === 'host-p')
+      r = await call45('chat.setmodel', { projectId: 'ws-1', provider: '', model: 'x' })
+      check('DSH-45 RPC setmodel：空 provider 拒 TASK_INVALID_INPUT', r.ok === false && r.code === 'TASK_INVALID_INPUT')
+      r = await call45('chat.setmodel', { projectId: 'ws-1', provider: 'p' })
+      check('DSH-45 RPC setmodel：只传 provider 缺 model 拒（不完整选择）', r.ok === false && r.code === 'TASK_INVALID_INPUT')
+      r = await call45('chat.setmodel', { projectId: 'ws-1', provider: 'p'.repeat(201), model: 'x' })
+      check('DSH-45 RPC setmodel：超长串拒 TASK_INVALID_INPUT', r.ok === false && r.code === 'TASK_INVALID_INPUT')
+      r = await call45('chat.setmodel', { projectId: 'ws-1', provider: 'prov-a', model: 'model-efforts', reasoningEffort: 'x'.repeat(201) })
+      check('DSH-45 RPC setmodel：effort 超长同样拒', r.ok === false && r.code === 'TASK_INVALID_INPUT')
+      r = await call45('chat.models', { projectId: 'ws-1' })
+      check('DSH-45 RPC models：路由可用（目录 + effective/custom 字段齐备）',
+        r.ok === true && Array.isArray(r.data.groups) && Array.isArray(r.data.failures)
+        && r.data.effective.provider === 'host-p' && r.data.custom === false)
+    }
+
+    // 6) 隔离回归：setmodel 后 Worker 派工仍读 Host 当前选择（同一 host double 下双消费方对照）
+    {
+      const g = makeG()
+      const chat = mkAdvisor(g)
+      await chat.setmodel({ projectId: 'ws-1', provider: 'prov-a', model: 'model-efforts', reasoningEffort: 'max' })
+      const schedStore = {
+        projects: [{ id: 'ws-sch', key: 'SC', name: 's', path: '/tmp/sch', workspaceId: 'sc', categories: [], createdAt: '' }],
+        tasks: [fixtureTask('task-iso', 'DSH-ISO', '2026-08-30T08:00:00.000Z', { projectId: 'ws-sch' })],
+        comments: [], seq: {}, automation: { 'ws-sch': { enabled: true, maxConcurrent: 1 } },
+      }
+      const sched = createScheduler({
+        g, log: () => {}, logErr: () => {}, store: schedStore,
+        syncWorkspaces() {}, projectPath: () => '/tmp/sch',
+        presets: { defaultId: 'standard', known: () => true, list() { return [] }, refresh() {}, resolveWorkerPreset: async (w) => w || 'standard' },
+        linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+        sessionView: { isLive: () => false, noteEnded() {}, recentlyEnded: () => [] },
+        persist() {}, hasOpenDependencies: () => false, relatedOf: () => ({ parent: null, subtasks: [] }),
+      })
+      sched.autoTick()
+      await settle()
+      const worker = g.created.find((o) => String(o.sessionId).startsWith('taskboard-auto-'))
+      check('DSH-45 隔离：setmodel 后 Worker 派工仍用 Host 当前选择（不经项目级配置，saveSelection 未被触碰）',
+        worker !== undefined && worker.agentOptions.provider === 'host-p' && worker.agentOptions.model === 'host-m')
+  }
+  }
+
+  // ---- DSH-47：验收放权（acceptanceBy 数据模型 + 三级解析 + 人类专属放权 RPC） ----
+  // 独立 store + 独立 rpc handler，避免污染主 store 的既有计数断言。
+  {
+    const accStore = {
+      projects: [{ id: 'ws-acc', key: 'ACC', name: 'acc', path: '/tmp/acc', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    const accDomain = require(OUT.domain).createDomain({ store: accStore, persist() {}, presets })
+    const accHandler = createRpcHandler({ loaded: Promise.resolve(), store: accStore, persist() {}, syncWorkspaces() {}, domain: accDomain, scheduler, presets, sessionView })
+    const accRpc = async (method, args) => {
+      const res = makeRes()
+      await accHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    const accRow = (id) => accStore.tasks.find((t) => t.id === id)
+    const accTask = async (title, parentTaskId) => {
+      const r = await accRpc('taskboard.task.create', { projectId: 'ws-acc', title, ...(parentTaskId !== undefined ? { parentTaskId } : {}) })
+      if (!r.ok) throw new Error(`create failed: ${r.message}`)
+      return r.data.task
+    }
+    const effOf = (id) => {
+      const v = accDomain.publicTask(accRow(id))
+      return { effective: v.effectiveAcceptanceBy, from: v.inheritedFrom }
+    }
+
+    // 1) 默认值：根任务缺省 human；子任务（主任务无显式值）缺省 planner 且 inheritedFrom=null（默认而非继承）
+    const root = await accTask('放权根任务')
+    check('DSH-47 默认：新建根任务缺省 effective=human（根任务默认人类验收）',
+      effOf(root.id).effective === 'human' && effOf(root.id).from === null)
+    const child = await accTask('放权子任务', root.id)
+    check('DSH-47 默认：新建子任务（主任务无显式值）缺省 effective=planner 且 inheritedFrom=null（子任务默认放权）',
+      effOf(child.id).effective === 'planner' && effOf(child.id).from === null)
+    const solo = await accTask('独立根任务（对照）')
+    check('DSH-47 默认：同一项目里根任务与子任务的默认值互不串扰',
+      effOf(solo.id).effective === 'human' && effOf(root.id).effective === 'human' && effOf(child.id).effective === 'planner')
+
+    // 2) 主任务显式放权 → 整棵子树继承（含孙代沿父链上溯）
+    let r = await accRpc('taskboard.task.acceptance', { taskId: root.id, acceptanceBy: 'planner', version: accRow(root.id).version })
+    check('DSH-47 RPC：主任务显式放权成功，响应回带 effective=planner（显式本任务值 inheritedFrom=null）',
+      r.ok === true && r.data.task.effectiveAcceptanceBy === 'planner' && r.data.task.inheritedFrom === null)
+    check('DSH-47 继承：子任务 effective=planner 且 inheritedFrom 指向主任务（id+identifier 双字段）',
+      effOf(child.id).effective === 'planner' && effOf(child.id).from !== null
+      && effOf(child.id).from.id === root.id && effOf(child.id).from.identifier === root.identifier)
+    const grand = await accTask('放权孙任务', child.id)
+    check('DSH-47 继承：孙任务沿父链上溯两级取主任务显式值（inheritedFrom 仍指主任务）',
+      effOf(grand.id).effective === 'planner' && effOf(grand.id).from.id === root.id)
+
+    // 3) 主任务显式收回 → 整棵子树继承 human（显式祖先值优先于子任务默认放权 =「主任务一键收回」）
+    r = await accRpc('taskboard.task.acceptance', { taskId: root.id, acceptanceBy: 'human', version: accRow(root.id).version })
+    check('DSH-47 一键收回：主任务显式 human 后子任务/孙任务继承 human（覆盖子任务默认放权）',
+      r.ok === true && effOf(child.id).effective === 'human' && effOf(child.id).from.id === root.id
+      && effOf(grand.id).effective === 'human')
+
+    // 4) 逃生门：子任务显式值双向可用
+    await accRpc('taskboard.task.acceptance', { taskId: root.id, acceptanceBy: 'planner', version: accRow(root.id).version })
+    r = await accRpc('taskboard.task.acceptance', { taskId: child.id, acceptanceBy: 'human', version: accRow(child.id).version })
+    check('DSH-47 逃生门：planner 主任务下子任务显式 human 生效（本任务显式值优先）',
+      r.ok === true && effOf(child.id).effective === 'human' && effOf(child.id).from === null)
+    check('DSH-47 就近祖先：孙任务取最近显式祖先（子任务显式 human 遮蔽更上层主任务的 planner）',
+      effOf(grand.id).effective === 'human' && effOf(grand.id).from.id === child.id)
+    const humanRoot = await accTask('人类根任务（对照）')
+    const humanChild = await accTask('人类根的放权子任务', humanRoot.id)
+    r = await accRpc('taskboard.task.acceptance', { taskId: humanChild.id, acceptanceBy: 'planner', version: accRow(humanChild.id).version })
+    check('DSH-47 逃生门：human 主任务下子任务显式 planner 生效（双向可用）',
+      r.ok === true && effOf(humanChild.id).effective === 'planner' && effOf(humanChild.id).from === null
+      && effOf(humanRoot.id).effective === 'human')
+
+    // 5) RPC CAS 与非法入参
+    const casVersion = accRow(humanChild.id).version
+    r = await accRpc('taskboard.task.acceptance', { taskId: humanChild.id, acceptanceBy: 'human', version: 99 })
+    check('DSH-47 CAS：旧 version 拒 TASK_STALE_VERSION（写不发生、版本不动）',
+      r.ok === false && r.code === 'TASK_STALE_VERSION' && accRow(humanChild.id).version === casVersion)
+    r = await accRpc('taskboard.task.acceptance', { taskId: humanChild.id, acceptanceBy: 'human', version: casVersion })
+    check('DSH-47 CAS：命中后写成功（version+1、effective 回 human）',
+      r.ok === true && r.data.task.version === casVersion + 1 && r.data.task.effectiveAcceptanceBy === 'human')
+    check('DSH-47 系统评论：放权/收回文案精确落库（human:web-client 系统评论）',
+      accStore.comments.some((c) => c.taskId === humanChild.id && c.system === true && c.author === 'human:web-client' && c.body === '验收权已收回，恢复人类验收')
+      && accStore.comments.some((c) => c.taskId === root.id && c.system === true && c.body === '验收权已放权给规划助手'))
+    r = await accRpc('taskboard.task.acceptance', { taskId: root.id, acceptanceBy: 'assistant', version: accRow(root.id).version })
+    check('DSH-47 非法 acceptanceBy 拒 TASK_INVALID_INPUT（原标记不变）',
+      r.ok === false && r.code === 'TASK_INVALID_INPUT' && accRow(root.id).acceptanceBy === 'planner')
+    r = await accRpc('taskboard.task.acceptance', { taskId: 'task-not-exist', acceptanceBy: 'human', version: 1 })
+    check('DSH-47 未知任务拒 TASK_NOT_FOUND', r.ok === false && r.code === 'TASK_NOT_FOUND')
+
+    // 6) 读出口：快照与详情都带 effectiveAcceptanceBy/inheritedFrom（子5 徽标/子4 自动触发的数据源）
+    r = await accRpc('taskboard.snapshot', {})
+    const snapAcc = r.data.tasks.find((t) => t.id === child.id)
+    check('DSH-47 读出口：快照任务带 effectiveAcceptanceBy/inheritedFrom（显式本任务值不标继承）',
+      snapAcc.effectiveAcceptanceBy === 'human' && snapAcc.inheritedFrom === null)
+    r = await accRpc('taskboard.task', { taskId: grand.id })
+    check('DSH-47 读出口：详情任务带 effectiveAcceptanceBy/inheritedFrom（继承态指向最近显式祖先）',
+      r.data.task.effectiveAcceptanceBy === 'human' && r.data.task.inheritedFrom.id === child.id)
+
+    // 7) 白名单排除：taskUpdate / draft_update 改不了 acceptanceBy（放权唯一写入口是专属 RPC）
+    r = await accRpc('taskboard.task.update', { taskId: child.id, version: accRow(child.id).version, acceptanceBy: 'planner' })
+    check('DSH-47 白名单：taskUpdate 只传 acceptanceBy 拒 TASK_INVALID_INPUT（无可更新字段）',
+      r.ok === false && r.code === 'TASK_INVALID_INPUT' && accRow(child.id).acceptanceBy === 'human')
+    r = await accRpc('taskboard.task.update', { taskId: child.id, version: accRow(child.id).version, acceptanceBy: 'planner', title: '放权子任务（改名）' })
+    check('DSH-47 白名单：taskUpdate 混带 acceptanceBy 整体拒绝（不静默忽略，其余字段也不应用）',
+      r.ok === false && r.code === 'TASK_INVALID_INPUT' && accRow(child.id).acceptanceBy === 'human'
+      && accRow(child.id).title === '放权子任务')
+    let threw47 = 'no'
+    try { accDomain.draftUpdate({ taskId: child.id, version: accRow(child.id).version, acceptanceBy: 'planner' }) } catch (e) { threw47 = e.code }
+    check('DSH-47 白名单：draftUpdate 直传 acceptanceBy 拒 TASK_INVALID_INPUT（助手草稿链路同口径）',
+      threw47 === 'TASK_INVALID_INPUT' && accRow(child.id).acceptanceBy === 'human')
+    {
+      const { buildToolDefs } = require(OUT.tools)
+      const defs47 = buildToolDefs(accDomain, agentOps)
+      const draft47 = defs47.find((d) => d.name === 'taskboard_draft')
+      const draftUpd47 = defs47.find((d) => d.name === 'taskboard_draft_update')
+      check('DSH-47 权威分离：模型工具不提供放权工具、draft(_update) 参数表无 acceptance_by',
+        !defs47.some((d) => d.name.includes('acceptance') && !d.name.includes('plan'))
+        && draft47.parameters.properties.acceptance_by === undefined
+        && draftUpd47.parameters.properties.acceptance_by === undefined)
+      const created47 = draft47.execute({ project_id: 'ws-acc', title: '放权草稿' })
+      const grown47 = draftUpd47.execute({ task_id: created47.task.id, expected_version: created47.task.version, acceptance_by: 'planner', title: '放权草稿（改名）' })
+      check('DSH-47 白名单：draft_update 混带 acceptance_by 时改名生效、放权标记不受影响（草稿按根任务默认 human）',
+        grown47.task.title === '放权草稿（改名）' && accRow(created47.task.id).acceptanceBy === undefined
+        && grown47.task.effectiveAcceptanceBy === 'human')
+    }
+
+    // 8) 人类权威不减：放权任务的 accept / return 迁移行为零改动（HUMAN_ACTIONS 照旧）
+    accRow(child.id).status = 'in_review' // fixture：直接置交验态（真实路径走 Worker submit_review）
+    r = await accRpc('taskboard.task.transition', { taskId: child.id, version: accRow(child.id).version, action: 'accept' })
+    check('DSH-47 人类权威不减：放权任务的人类 accept 照常生效（行为零改动）',
+      r.ok === true && r.data.task.status === 'done')
+    const retTask = await accTask('放权批次退回任务')
+    accRow(retTask.id).status = 'in_review'
+    r = await accRpc('taskboard.task.transition', { taskId: retTask.id, version: accRow(retTask.id).version, action: 'return_todo' })
+    check('DSH-47 人类权威不减：return_todo 打回照常（既有 HUMAN_ACTIONS 断言不回归）',
+      r.ok === true && r.data.task.status === 'todo')
+
+    // 9) 纯函数导出：effectiveAcceptanceBy(tasks, task) 可脱离 domain 闭包独立调用
+    const effPure = require(OUT.domain).effectiveAcceptanceBy
+    const pureSelf = effPure(accStore.tasks, accRow(grand.id))
+    check('DSH-47 纯函数：独立调用与视图同源同结果（继承态 inheritedFrom 指向最近显式祖先）',
+      pureSelf.effective === 'human' && pureSelf.inheritedFrom.id === child.id)
+    const pureChain = effPure(
+      [{ id: 'p1', identifier: 'P-1', parentTaskId: null, acceptanceBy: 'planner' }, { id: 'p2', identifier: 'P-2', parentTaskId: 'p1' }],
+      { id: 'p3', identifier: 'P-3', parentTaskId: 'p2' },
+    )
+    check('DSH-47 纯函数：两级链上溯取最近显式祖先（无显式的中间层被跳过）',
+      pureChain.effective === 'planner' && pureChain.inheritedFrom.id === 'p1')
+
+    // 10) 存量落盘数据 hydrate：无字段/脏值不崩、按默认值解析、persist 回写干净形态（存量零迁移）
+    {
+      const { createStore } = require(OUT.store)
+      const files47 = new Map()
+      const fs47 = {
+        async resolve(p) { return `mem://${p}` },
+        async readText(p) { if (!files47.has(p)) throw new Error(`ENOENT: ${p}`); return files47.get(p) },
+        async writeText(p, content) { files47.set(p, content) },
+      }
+      const legTask = (id, identifier, extra = {}) => ({
+        id, identifier, projectId: 'ws-leg', title: identifier, description: '', status: 'todo', priority: 'medium',
+        labels: [], version: 1, claimedBy: null, reviewResult: '', createdAt: '2026-08-31T00:00:00.000Z',
+        updatedAt: '2026-08-31T00:00:00.000Z', categoryId: null, presetId: null, parentTaskId: null, ...extra,
+      })
+      files47.set('mem://.dsh/taskboard-dynamic.json', JSON.stringify({
+        projects: [{ id: 'ws-leg', key: 'LEG', name: 'legacy', path: '/tmp/legacy', workspaceId: 'leg', categories: [], createdAt: '' }],
+        tasks: [
+          legTask('leg-root', 'LEG-1'),
+          legTask('leg-dirty', 'LEG-2', { parentTaskId: 'leg-root', acceptanceBy: 'assistant' }),
+          legTask('leg-ok', 'LEG-3', { parentTaskId: 'leg-root', acceptanceBy: 'planner' }),
+          legTask('leg-num', 'LEG-4', { acceptanceBy: 123 }),
+          legTask('leg-inherit', 'LEG-5', { parentTaskId: 'leg-ok' }),
+        ],
+        comments: [], seq: { LEG: 5 }, automation: {},
+      }))
+      const storage47 = createStore(
+        { get: (key) => (key === 'fs' ? fs47 : undefined), sandboxPolicy: { workspaceRoot: '/tmp/root' }, workspaceRegistry: { list: () => [] } },
+        () => {}, () => {},
+      )
+      await storage47.loaded
+      const legDomain = require(OUT.domain).createDomain({ store: storage47.store, persist() {}, presets })
+      const legView = (id) => legDomain.publicTask(storage47.store.tasks.find((t) => t.id === id))
+      check('DSH-47 hydrate：存量无字段任务不崩、根任务按默认 human 解析（inheritedFrom=null）',
+        legView('leg-root').effectiveAcceptanceBy === 'human' && legView('leg-root').inheritedFrom === null)
+      check('DSH-47 hydrate：脏值（assistant/123）丢弃视同未设置，子任务按默认 planner（inheritedFrom=null）',
+        legView('leg-dirty').effectiveAcceptanceBy === 'planner' && legView('leg-dirty').inheritedFrom === null
+        && storage47.store.tasks.find((t) => t.id === 'leg-dirty').acceptanceBy === undefined
+        && storage47.store.tasks.find((t) => t.id === 'leg-num').acceptanceBy === undefined)
+      check('DSH-47 hydrate：存量显式 planner 原样保留（显式值不丢）',
+        legView('leg-ok').effectiveAcceptanceBy === 'planner' && legView('leg-ok').inheritedFrom === null
+        && storage47.store.tasks.find((t) => t.id === 'leg-ok').acceptanceBy === 'planner')
+      check('DSH-47 hydrate：无字段子任务沿链继承显式祖先（inheritedFrom 指向主任务）',
+        legView('leg-inherit').effectiveAcceptanceBy === 'planner' && legView('leg-inherit').inheritedFrom.id === 'leg-ok')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const persisted47 = JSON.parse(files47.get('mem://.dsh/taskboard-dynamic.json'))
+      check('DSH-47 hydrate：persist 回写为干净形态（脏值消失、合法值保留）',
+        persisted47.tasks.find((t) => t.id === 'leg-dirty').acceptanceBy === undefined
+        && persisted47.tasks.find((t) => t.id === 'leg-ok').acceptanceBy === 'planner')
+    }
+  }
+
+  // ---- DSH-48：助手验收裁决工具（taskboard_accept / taskboard_return）——三重守卫 + 人类权威零改动 ----
+  // 独立 store + 独立 rpc handler：裁决断言不污染主 fixture；放权用 DSH-47 人类专属 RPC 真实链路。
+  {
+    const { createAgentOps } = require(OUT.agent)
+    const { buildToolDefs } = require(OUT.tools)
+    const { composePlanner, PLANNER_DENIED_TOOLS, plannerPrompt } = require(OUT.planner)
+    const vStore = {
+      projects: [{ id: 'ws-48', key: 'VD', name: 'vd', path: '/tmp/vd', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    const vDomain = require(OUT.domain).createDomain({ store: vStore, persist() {}, presets })
+    const vOps = createAgentOps({ store: vStore, persist() {}, domain: vDomain })
+    const vHandler = createRpcHandler({ loaded: Promise.resolve(), store: vStore, persist() {}, syncWorkspaces() {}, domain: vDomain, scheduler, presets, sessionView })
+    const vRpc = async (method, args) => {
+      const res = makeRes()
+      await vHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    const row48 = (id) => vStore.tasks.find((t) => t.id === id)
+    const commentsOf = (taskId) => vStore.comments.filter((c) => c.taskId === taskId)
+    const PLANNER = { agent: { id: 'aido-chat-ws48-1-abcd1234' } } // 规划助手会话身份（CHAT_SESSION_PREFIX 前缀）
+    const WORKER = { agent: { id: 'taskboard-auto-worker-48' } }    // Worker 会话身份
+    let threw48 = 'no'
+    /** fixture：建任务 → （放权时走人类专属 RPC）→ 直置 in_review（交验态，真实路径走 agentSubmitReview） */
+    const mkReviewTask = async (title, delegate) => {
+      const t = await vRpc('taskboard.task.create', { projectId: 'ws-48', title, startStatus: 'todo' })
+      if (!t.ok) throw new Error(`create failed: ${t.message}`)
+      const row = row48(t.data.task.id)
+      if (delegate === 'planner') {
+        const r = await vRpc('taskboard.task.acceptance', { taskId: row.id, acceptanceBy: 'planner', version: row.version })
+        if (!r.ok) throw new Error(`放权失败: ${r.message}`)
+      }
+      row.status = 'in_review'
+      row.claimedBy = null
+      return row
+    }
+
+    // 1) 放权任务 + in_review：助手 accept 成功 → done + 裁决评论（助手署名普通评论）
+    const tAccept = await mkReviewTask('放权验收通过任务', 'planner')
+    const verdictAt = row48(tAccept.id).version
+    const acc48 = vOps.agentAccept({ task_id: tAccept.id, expected_version: verdictAt, comment: '对照「📋 验收清单」逐项核对：构建/静态检查通过、模块导出符合清单预期（证据：pnpm typecheck 全绿）' }, PLANNER)
+    check('DSH-48 accept：放权任务 in_review → done 且清空认领',
+      acc48.task.status === 'done' && acc48.task.version === verdictAt + 1 && row48(tAccept.id).claimedBy === null)
+    const accCmt = commentsOf(tAccept.id)[commentsOf(tAccept.id).length - 1]
+    check('DSH-48 accept：裁决评论以助手会话身份落普通评论（system=false、无内部 kind）',
+      accCmt.author === PLANNER.agent.id && accCmt.system === false && accCmt.kind === undefined
+      && accCmt.body.includes('逐项核对') && accCmt.body.includes('pnpm typecheck'))
+
+    // 2) 助手 return 成功 → todo 返工 + 缺陷评论（打回后回待认领池，复用既有派工链路）
+    const tReturn = await mkReviewTask('放权验收打回任务', 'planner')
+    const retVerdictAt = row48(tReturn.id).version
+    const ret48 = vOps.agentReturn({ task_id: tReturn.id, expected_version: retVerdictAt, comment: '**缺陷**：清单第 2 步「空输入防御」未过——期望提示错误，实际抛未捕获异常' }, PLANNER)
+    check('DSH-48 return：放权任务 in_review → todo（回待认领，返工走既有调度链路）且清空认领',
+      ret48.task.status === 'todo' && ret48.task.version === retVerdictAt + 1 && row48(tReturn.id).claimedBy === null)
+    const retCmt = commentsOf(tReturn.id)[commentsOf(tReturn.id).length - 1]
+    check('DSH-48 return：缺陷评论落普通评论且写明期望 vs 实际',
+      retCmt.author === PLANNER.agent.id && retCmt.system === false && retCmt.body.includes('第 2 步') && retCmt.body.includes('期望'))
+
+    // 3) Worker 会话身份调用两工具 → TASK_FORBIDDEN，且零副作用（版本与评论不动）
+    const tWorker = await mkReviewTask('放权任务（Worker 冒名调用对照）', 'planner')
+    const workerV = row48(tWorker.id).version
+    const workerCmts = commentsOf(tWorker.id).length
+    threw48 = 'no'
+    try { vOps.agentAccept({ task_id: tWorker.id, expected_version: workerV, comment: 'worker 冒名通过' }, WORKER) } catch (e) { threw48 = e.code }
+    check('DSH-48 守卫①：Worker 会话身份调用 taskboard_accept 拒 TASK_FORBIDDEN', threw48 === 'TASK_FORBIDDEN')
+    threw48 = 'no'
+    try { vOps.agentReturn({ task_id: tWorker.id, expected_version: workerV, comment: 'worker 冒名打回' }, WORKER) } catch (e) { threw48 = e.code }
+    check('DSH-48 守卫①：Worker 会话身份调用 taskboard_return 拒 TASK_FORBIDDEN', threw48 === 'TASK_FORBIDDEN')
+    threw48 = 'no'
+    try { vOps.agentAccept({ task_id: tWorker.id, expected_version: workerV, comment: '未署名调用' }) } catch (e) { threw48 = e.code }
+    check('DSH-48 守卫①：未署名调用同样拒 TASK_FORBIDDEN', threw48 === 'TASK_FORBIDDEN')
+    check('DSH-48 守卫①：被拒调用零副作用（任务保持 in_review、版本与评论数不动）',
+      row48(tWorker.id).status === 'in_review' && row48(tWorker.id).version === workerV && commentsOf(tWorker.id).length === workerCmts)
+
+    // 4) 未放权（effective='human'）任务 → TASK_FORBIDDEN 且消息含「放权」指引；同一任务人类照常验收（权威零改动）
+    const tHuman = await mkReviewTask('未放权任务（默认人类验收）', undefined)
+    const humanErr = (() => { try { vOps.agentAccept({ task_id: tHuman.id, expected_version: row48(tHuman.id).version, comment: '助手抢验' }, PLANNER); return null } catch (e) { return e } })()
+    check('DSH-48 守卫②：未放权任务助手验收拒 TASK_FORBIDDEN（不做一次性授权）',
+      humanErr !== null && humanErr.code === 'TASK_FORBIDDEN' && humanErr.message.includes('放权'))
+    // DSH-47 语义：主任务显式收回 → 整棵子树继承 human（覆盖子任务默认放权）——
+    // 对 human 主任务显式设 human 后，其子任务才走「继承 human」分支
+    await vRpc('taskboard.task.acceptance', { taskId: tHuman.id, acceptanceBy: 'human', version: row48(tHuman.id).version })
+    const tHumanChild = await vRpc('taskboard.task.create', { projectId: 'ws-48', title: '人类根的放权对照子任务', parentTaskId: tHuman.id, startStatus: 'todo' })
+    row48(tHumanChild.data.task.id).status = 'in_review'
+    const childErr = (() => { try { vOps.agentReturn({ task_id: tHumanChild.data.task.id, expected_version: row48(tHumanChild.data.task.id).version, comment: '助手抢退' }, PLANNER); return null } catch (e) { return e } })()
+    check('DSH-48 守卫②：human 主任务下的子任务（继承 human）打回同样拒 TASK_FORBIDDEN 且消息含放权指引',
+      childErr !== null && childErr.code === 'TASK_FORBIDDEN' && childErr.message.includes('放权'))
+    const humanAcc = await vRpc('taskboard.task.transition', { taskId: tHuman.id, version: row48(tHuman.id).version, action: 'accept' })
+    const humanRet = await vRpc('taskboard.task.transition', { taskId: tHumanChild.data.task.id, version: row48(tHumanChild.data.task.id).version, action: 'return_todo' })
+    check('DSH-48 人类权威零改动：助手被拒的同一任务，人类 accept/return_todo 按钮路径照常生效（HUMAN_ACTIONS 不变）',
+      humanAcc.ok === true && humanAcc.data.task.status === 'done'
+      && humanRet.ok === true && humanRet.data.task.status === 'todo')
+
+    // 5) 入参守卫：comment 缺失/空串 → TASK_INVALID_INPUT；旧 version → TASK_STALE_VERSION
+    //（守卫次序：身份 → CAS → 放权 → 入参 → 状态，与 agentSubmitReview 的「先校验入参后校验状态」同款）
+    const tArgs = await mkReviewTask('放权任务（入参守卫对照）', 'planner')
+    const argsV = row48(tArgs.id).version
+    threw48 = 'no'
+    try { vOps.agentAccept({ task_id: tArgs.id, expected_version: argsV }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 入参：accept 缺 comment 拒 TASK_INVALID_INPUT', threw48 === 'TASK_INVALID_INPUT')
+    threw48 = 'no'
+    try { vOps.agentReturn({ task_id: tArgs.id, expected_version: argsV, comment: '   ' }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 入参：return 空 comment 拒 TASK_INVALID_INPUT', threw48 === 'TASK_INVALID_INPUT')
+    threw48 = 'no'
+    try { vOps.agentAccept({ task_id: tArgs.id, expected_version: 1, comment: '旧版本' }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 CAS：accept 旧 version 拒 TASK_STALE_VERSION', threw48 === 'TASK_STALE_VERSION')
+    threw48 = 'no'
+    try { vOps.agentReturn({ task_id: tArgs.id, expected_version: 1, comment: '旧版本' }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 CAS：return 旧 version 拒 TASK_STALE_VERSION', threw48 === 'TASK_STALE_VERSION')
+    check('DSH-48 被拒调用不消耗乐观版本（四次被拒后版本不动、状态保持 in_review）',
+      row48(tArgs.id).version === argsV && row48(tArgs.id).status === 'in_review')
+
+    // 6) 状态守卫：非 in_review 调用被拒 TASK_INVALID_TRANSITION（放权任务才轮得到状态检查）
+    const tTodo = await mkReviewTask('放权待办任务（状态守卫对照）', 'planner')
+    row48(tTodo.id).status = 'todo'
+    threw48 = 'no'
+    try { vOps.agentAccept({ task_id: tTodo.id, expected_version: row48(tTodo.id).version, comment: '还没交验就想通过' }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 状态：非 in_review 的放权任务 accept 拒 TASK_INVALID_TRANSITION', threw48 === 'TASK_INVALID_TRANSITION')
+    const tDone = await mkReviewTask('放权已完成任务（状态守卫对照）', 'planner')
+    row48(tDone.id).status = 'done'
+    threw48 = 'no'
+    try { vOps.agentReturn({ task_id: tDone.id, expected_version: row48(tDone.id).version, comment: 'done 不能再打回' }, PLANNER) } catch (e) { threw48 = e.code }
+    check('DSH-48 状态：done 任务 return 拒 TASK_INVALID_TRANSITION', threw48 === 'TASK_INVALID_TRANSITION')
+
+    // 7) 工具层：两工具已注册、无 cascade 参数（schema 断言）、execute 走 agentOps、官方标题
+    const defs48 = buildToolDefs(vDomain, vOps)
+    const accDef = defs48.find((d) => d.name === 'taskboard_accept')
+    const retDef = defs48.find((d) => d.name === 'taskboard_return')
+    check('DSH-48 schema：两工具已注册且必填 task_id/expected_version/comment',
+      accDef !== undefined && retDef !== undefined
+      && JSON.stringify(accDef.parameters.required) === JSON.stringify(['task_id', 'expected_version', 'comment'])
+      && JSON.stringify(retDef.parameters.required) === JSON.stringify(['task_id', 'expected_version', 'comment']))
+    check('DSH-48 schema：无 cascade 参数（只逐任务裁决，不给级联）',
+      accDef.parameters.properties.cascade === undefined && retDef.parameters.properties.cascade === undefined
+      && !accDef.parameters.required.includes('cascade') && !retDef.parameters.required.includes('cascade'))
+    check('DSH-48 描述：accept 含清单核对/放权守卫要求，return 含期望 vs 实际与返工链路说明',
+      accDef.description.includes('📋 验收清单') && accDef.description.includes('TASK_FORBIDDEN') && accDef.description.includes('放权')
+      && retDef.description.includes('expected vs actual') && retDef.description.includes('auto-dispatch scheduler'))
+    const tViaTool = await mkReviewTask('放权任务（工具层调用对照）', 'planner')
+    const viaAcc = accDef.execute({ task_id: tViaTool.id, expected_version: row48(tViaTool.id).version, comment: '工具层裁决通过' }, PLANNER)
+    check('DSH-48 工具层：execute 委托 agentOps 生效（in_review → done）', viaAcc.task.status === 'done')
+    check('DSH-48 presentCall：官方调用标题（验收通过/验收打回 + 任务 id）',
+      accDef.presentCall({ task_id: 'T48' }).title === '验收通过 T48' && retDef.presentCall({ task_id: 'T49' }).title === '验收打回 T49')
+
+    // 8) 围栏可见性：composePlanner 屏蔽名单不包含两个裁决工具（对照 Worker 生命周期工具全在）
+    const denied48 = []
+    composePlanner({
+      get(key) {
+        if (key === 'systemPrompt') return { section() {}, context() {} }
+        if (key === 'tools') return { restrict(f) { denied48.push(f.deny[0]) } }
+        return undefined
+      },
+      on() { return () => {} },
+    }, { cwd: '/tmp/vd', log: () => {}, logErr: () => {} })
+    check('DSH-48 围栏：屏蔽名单不含 taskboard_accept / taskboard_return（助手可见性），对照 taskboard_claim 在名单',
+      !PLANNER_DENIED_TOOLS.includes('taskboard_accept') && !PLANNER_DENIED_TOOLS.includes('taskboard_return')
+      && !denied48.includes('taskboard_accept') && !denied48.includes('taskboard_return')
+      && denied48.includes('taskboard_claim') && denied48.includes('taskboard_submit_review'))
+
+    // 9) 提示面：plannerPrompt 固化验收裁决时机/评论要求/守卫话术
+    const prompt48 = plannerPrompt('/tmp/vd')
+    check('DSH-48 提示：plannerPrompt 含裁决时机/逐项核对/评论要求/打回期望 vs 实际/守卫放权话术',
+      prompt48.includes('验收裁决') && prompt48.includes('taskboard_accept') && prompt48.includes('taskboard_return')
+      && prompt48.includes('逐项') && prompt48.includes('期望 vs 实际') && prompt48.includes('无需你再派工')
+      && prompt48.includes('放权给规划助手验收') && prompt48.includes('待人类复核'))
+  }
+
+  // ---- DSH-51：自动验收回合（放权任务交验 → 活规划助手收到结构化回合 + 失败降级 + 去重） ----
+  // 全链路走真实代码：createAgentOps 注入 createChatAdvisor 的 notifySubmittedForReview（index.ts
+  // 装配同款接线），Worker 交验（agentSubmitReview）→ host 自动给活规划助手投结构化验收回合。
+  {
+    const { createAgentOps } = require(OUT.agent)
+    const { createChatAdvisor, buildReviewTurnMessage } = require(OUT.chat)
+    const rvStore = {
+      projects: [{ id: 'ws-51', key: 'RV', name: 'rv', path: '/tmp/rv', categories: [], createdAt: '' }],
+      tasks: [], comments: [], seq: {}, automation: {},
+    }
+    const rvDomain = require(OUT.domain).createDomain({ store: rvStore, persist() {}, presets })
+    const row51 = (id) => rvStore.tasks.find((t) => t.id === id)
+    const commentsOf51 = (taskId) => rvStore.comments.filter((c) => c.taskId === taskId)
+    const WORKER51 = { agent: { id: 'taskboard-auto-worker-51' } }
+    const PLANNER51 = { agent: { id: 'aido-chat-ws51-1-abcd1234' } } // 规划助手会话身份（CHAT_SESSION_PREFIX 前缀）
+
+    // chat host double：agents.create 记录会话创建（防懒创建断言用），followup 消息全部进 sent
+    const chatG = {
+      sent: [], created: [],
+      get: () => undefined,
+      agents: { async create(opts) {
+        chatG.created.push(opts)
+        return { dispose() {}, agent: { session: {}, followup(m) { chatG.sent.push(m) }, cancel() {} } }
+      } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+      agentPresets: { async mount() {} },
+      sessionTitle: { rename() {} },
+      tools: { get: () => undefined },
+      on() { return () => {} },
+      effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+    }
+    const chatLogErrs = []
+    const advisorDeps51 = (g, logErr) => ({
+      g, log: () => {}, logErr: logErr ?? (() => {}), store: rvStore, projectPath: () => '/tmp/rv',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession() {}, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+      // 投递失败降级的系统评论走真实 domain（index.ts 装配同款）
+      addComment: rvDomain.addComment,
+      persist: () => {},
+    })
+    const rvChat = createChatAdvisor(advisorDeps51(chatG, (m) => chatLogErrs.push(m)))
+    const rvOps = createAgentOps({
+      store: rvStore, persist() {}, domain: rvDomain,
+      notifySubmittedForReview: (t) => rvChat.notifySubmittedForReview(t),
+      logErr: () => {},
+    })
+
+    // 场景准备：根任务（默认 human）+ 子任务（无任何显式放权 → 默认 planner）
+    const root51 = rvDomain.createTask({ projectId: 'ws-51', title: 'DSH-51 根任务（未放权）', startStatus: 'todo' }).task
+    const child51 = rvDomain.createTask({ projectId: 'ws-51', title: 'DSH-51 子任务（默认放权）', startStatus: 'todo', parentTaskId: root51.id }).task
+    check('DSH-51 前置：根任务默认 human、子任务无显式放权默认 planner（DSH-47 语义不回归）',
+      rvDomain.publicTask(row51(root51.id)).effectiveAcceptanceBy === 'human'
+      && rvDomain.publicTask(row51(child51.id)).effectiveAcceptanceBy === 'planner')
+
+    // 1) 降级①：项目无活规划会话——交验不抛错、submit 正常返回、任务留在 in_review、不懒创建会话
+    rvOps.agentClaim({ task_id: child51.id, expected_version: row51(child51.id).version }, WORKER51)
+    const subNoLive = rvOps.agentSubmitReview({ task_id: child51.id, expected_version: row51(child51.id).version, verification: '首轮证据（无会话对照）', result_comment: '无会话降级对照' }, WORKER51)
+    check('DSH-51 降级①：无活规划会话时交验正常返回、任务留在 in_review', subNoLive.task.status === 'in_review')
+    check('DSH-51 降级①：不懒创建规划会话（agents.create 零调用）', chatG.created.length === 0)
+    check('DSH-51 降级①：留系统评论「自动验收回合投递失败，请人类验收」+ 记降级日志',
+      commentsOf51(child51.id).some((c) => c.system === true && c.author === 'taskboard:auto-review'
+        && c.body.includes('自动验收回合投递失败') && c.body.includes('请人类验收'))
+      && chatLogErrs.some((m) => m.includes('review turn not delivered')))
+
+    // 2) 建立活规划会话后：子任务（默认放权）打回再交验 → 收到结构化回合
+    await rvChat.send({ projectId: 'ws-51', text: '开工，准备验收' })
+    check('DSH-51 前置：规划会话已创建（活规划助手在场）', chatG.created.length === 1 && chatG.sent.length === 1)
+    const sentBefore = chatG.sent.length
+    rvDomain.humanTransition({ taskId: child51.id, version: row51(child51.id).version, action: 'return_todo' })
+    rvOps.agentClaim({ task_id: child51.id, expected_version: row51(child51.id).version }, WORKER51)
+    // 规划助手先写验收清单（DSH-49 工具真实链路），交验回合应携带最新清单内容
+    rvOps.agentPlanAcceptance({ task_id: child51.id, expected_version: row51(child51.id).version, checklist: '清单要点一：构建通过\n清单要点二：测试全绿' }, PLANNER51)
+    const sub2 = rvOps.agentSubmitReview({ task_id: child51.id, expected_version: row51(child51.id).version, verification: 'VER-FULL-TEXT-51', result_comment: 'RESULT-FULL-TEXT-51' }, WORKER51)
+    check('DSH-51 触发：默认放权子任务交验后规划助手收到一条 user 验收回合',
+      sub2.task.status === 'in_review' && chatG.sent.length === sentBefore + 1
+      && chatG.sent[chatG.sent.length - 1].role === 'user')
+    const turn = chatG.sent[chatG.sent.length - 1].content[0].text
+    check('DSH-51 回合内容：任务坐标（编号 + opaque id）+ 描述摘要齐备',
+      turn.includes(child51.identifier) && turn.includes(`task_id（opaque id）: ${child51.id}`)
+      && turn.includes('DSH-51 子任务（默认放权）'))
+    check('DSH-51 回合内容：验收清单 + verification/result_comment 全文 + accept/return 指令齐备',
+      turn.includes('清单要点一') && turn.includes('清单要点二')
+      && turn.includes('VER-FULL-TEXT-51') && turn.includes('RESULT-FULL-TEXT-51')
+      && turn.includes('taskboard_accept') && turn.includes('taskboard_return'))
+    check('DSH-51 回合内容：守卫被拒不重试指引（向人类说明）',
+      turn.includes('守卫拒绝') && turn.includes('不要重试轰炸') && turn.includes('向人类说明'))
+
+    // 3) 不触发：未放权任务（effective=human 的独立根任务，无子任务依赖）交验不投回合
+    const solo51 = rvDomain.createTask({ projectId: 'ws-51', title: 'DSH-51 独立根任务（未放权对照）', startStatus: 'todo' }).task
+    rvOps.agentClaim({ task_id: solo51.id, expected_version: row51(solo51.id).version }, WORKER51)
+    rvOps.agentSubmitReview({ task_id: solo51.id, expected_version: row51(solo51.id).version, verification: '根任务证据', result_comment: '根任务完成' }, WORKER51)
+    check('DSH-51 不触发：未放权（effective=human）任务交验不投回合', chatG.sent.length === sentBefore + 1)
+
+    // 4) 去重：同一次 in_review 内重复通知只投一轮
+    rvChat.notifySubmittedForReview(row51(child51.id))
+    rvChat.notifySubmittedForReview(row51(child51.id))
+    check('DSH-51 去重：同一次 in_review 内重复通知不重复投递', chatG.sent.length === sentBefore + 1)
+
+    // 5) 再触发：打回再交验（新版本 = 新进入 in_review）→ 再次投递
+    rvDomain.humanTransition({ taskId: child51.id, version: row51(child51.id).version, action: 'return_todo' })
+    rvOps.agentClaim({ task_id: child51.id, expected_version: row51(child51.id).version }, WORKER51)
+    rvOps.agentSubmitReview({ task_id: child51.id, expected_version: row51(child51.id).version, verification: '二轮证据', result_comment: '二轮完成' }, WORKER51)
+    check('DSH-51 再触发：打回再交验（新进入 in_review）再次投递一轮',
+      chatG.sent.length === sentBefore + 2 && chatG.sent[chatG.sent.length - 1].content[0].text.includes('二轮证据'))
+
+    // 6) 降级②：followup 抛错——同样降级不炸（submit 正常返回 + 系统评论 + 日志）
+    rvChat.disposeAll() // 回收上一会话；去重登记保留（同版本不再投，新任务不受影响）
+    const badG = {
+      sent: [], followupCalls: 0,
+      get: () => undefined,
+      agents: { async create(opts) {
+        return { dispose() {}, agent: { session: {}, followup(m) {
+          badG.followupCalls++
+          if (badG.followupCalls > 1) throw new Error('followup down') // 首条（人类 send）成功，第二条（验收回合）抛错
+          badG.sent.push(m)
+        }, cancel() {} } }
+      } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) },
+      agentPresets: { async mount() {} },
+      sessionTitle: { rename() {} },
+      tools: { get: () => undefined },
+      on() { return () => {} },
+      effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+    }
+    const badLogErrs = []
+    const rvChatBad = createChatAdvisor(advisorDeps51(badG, (m) => badLogErrs.push(m)))
+    const rvOpsBad = createAgentOps({
+      store: rvStore, persist() {}, domain: rvDomain,
+      notifySubmittedForReview: (t) => rvChatBad.notifySubmittedForReview(t),
+      logErr: () => {},
+    })
+    await rvChatBad.send({ projectId: 'ws-51', text: '再开工' }) // 第 1 次 followup（成功，会话就绪）
+    const child52 = rvDomain.createTask({ projectId: 'ws-51', title: 'DSH-51 子任务B（followup 抛错对照）', startStatus: 'todo', parentTaskId: root51.id }).task
+    rvOpsBad.agentClaim({ task_id: child52.id, expected_version: row51(child52.id).version }, WORKER51)
+    const subBad = rvOpsBad.agentSubmitReview({ task_id: child52.id, expected_version: row51(child52.id).version, verification: 'B 证据', result_comment: 'B 完成' }, WORKER51)
+    check('DSH-51 降级②：followup 抛错不外抛、交验正常返回、任务留在 in_review',
+      subBad.task.status === 'in_review' && badG.followupCalls === 2)
+    check('DSH-51 降级②：留系统评论提示人类验收 + 记降级日志（与会话内投递失败共用同一收口）',
+      commentsOf51(child52.id).some((c) => c.system === true && c.author === 'taskboard:auto-review' && c.body.includes('followup down') && c.body.includes('请人类验收'))
+      && badLogErrs.some((m) => m.includes('followup down')))
+
+    // 7) 回归：人类验收按钮（HUMAN_ACTIONS 迁移 RPC）对交验任务照常生效（非放权链路零改动）
+    // child51 是「默认放权」子任务——人类照样可亲自验收（放权是加法不是转让）；child52 刚经历
+    // 投递失败降级——人类兜底路径不受自动触发成败影响
+    const rvHandler = createRpcHandler({ loaded: Promise.resolve(), store: rvStore, persist() {}, syncWorkspaces() {}, domain: rvDomain, scheduler, presets, sessionView })
+    const rvRpc = async (method, args) => {
+      const res = makeRes()
+      await rvHandler(makeReq({ method, args }), res)
+      return JSON.parse(res.body)
+    }
+    const humanAcc51 = await rvRpc('taskboard.task.transition', { taskId: child51.id, version: row51(child51.id).version, action: 'accept' })
+    check('DSH-51 回归：人类 accept 按钮对（默认放权）交验任务照常生效（in_review → done）',
+      humanAcc51.ok === true && humanAcc51.data.task.status === 'done')
+    const humanRet51 = await rvRpc('taskboard.task.transition', { taskId: child52.id, version: row51(child52.id).version, action: 'return_todo' })
+    check('DSH-51 回归：人类 return_todo 打回照常生效（不依赖自动投递成败）',
+      humanRet51.ok === true && humanRet51.data.task.status === 'todo')
+
+    // 8) 消息构造纯函数：无清单注明自拟核对点 / 超长描述截断 / 清单去固定标题
+    const descTask51 = {
+      id: 'task-desc-51', identifier: 'RV-99', projectId: 'ws-51', title: '长描述任务',
+      description: Array.from({ length: 20 }, (_, i) => `第${i + 1}行`).join('\n'),
+      status: 'in_review', priority: 'medium', labels: [], version: 2, claimedBy: null,
+      reviewResult: '证据X', createdAt: '', updatedAt: '', parentTaskId: null,
+    }
+    const noListMsg = buildReviewTurnMessage({ comments: [] }, descTask51)
+    check('DSH-51 消息构造：无清单注明「自行拟定核对点」',
+      noListMsg.includes('无清单，请先按任务描述自行拟定核对点') && noListMsg.includes('证据X'))
+    check('DSH-51 消息构造：超长描述截断到前 12 行并注明完整获取方式',
+      noListMsg.includes('第1行') && noListMsg.includes('第12行') && !noListMsg.includes('第13行')
+      && noListMsg.includes('描述过长已截断') && noListMsg.includes('taskboard_get'))
+    const withListMsg = buildReviewTurnMessage({
+      comments: [{ id: 'c1', taskId: 'task-desc-51', author: 'aido-chat-x', body: '## 📋 验收清单\n\n- 步骤一\n- 步骤二', system: false, at: '', kind: 'acceptance-checklist' }],
+    }, descTask51)
+    check('DSH-51 消息构造：清单取 kind 评论最新一份且去掉固定展示标题（不与节标题叠用）',
+      withListMsg.includes('- 步骤一') && withListMsg.includes('- 步骤二') && !withListMsg.includes('## 📋 验收清单'))
+    rvChatBad.disposeAll()
+  }
+
+  // ---- DSH-52：规划助手上下文存活——复活改走 agents.resume 续原会话（web 重启不失忆） ----
+  // 全内存 stub：mem fs 落盘 + create/resume 双记录的 agents double，不占用真实浏览器。
+  // 覆盖：重启模拟（resume 续聊 + setup 重挂 + feed 续写 + 恢复 notice + 落盘保持原 id）、
+  // resume 抛错回落 create（新 id 写回落盘 + 「无法恢复」notice）、旧 host 无 resume 静默回落、
+  // v3 存量 blob（无 dshSessionId）hydrate 后首句走 create 并补记 id、DSH-45 复活钉模型。
+  {
+    const { createChatAdvisor } = require(OUT.chat)
+    const files52 = new Map()
+    const fsD52 = {
+      async resolve(p) { return `mem://${p}` },
+      async readText(p) { if (!files52.has(p)) throw new Error(`ENOENT: ${p}`); return files52.get(p) },
+      async writeText(p, content) { files52.set(p, content) },
+    }
+    const blob52 = () => JSON.parse(files52.get('mem://.dsh/taskboard-chat.json'))
+    const store52 = { projects: [{ id: 'ws-1', key: 'TK', name: '测试项目', path: '/tmp/proj', categories: [], createdAt: '' }], tasks: [], comments: [], seq: {}, automation: {} }
+    /** setup 窗口 ctx double：记录 section/context/deny 注册与事件钩子（断言规划师组合重挂 + 活 ref） */
+    const setupCtx52 = (rec) => ({
+      get(key) {
+        if (key === 'systemPrompt') return { section(def) { rec.sections.push(def) }, context(def) { rec.contexts.push(def) } }
+        if (key === 'tools') return { restrict(f) { rec.denied.push(f.deny[0]) } }
+        return undefined
+      },
+      on(event, fn) { rec.handlers[event] = fn; return () => {} },
+    })
+    /** host double：create/resume 双记录且 setup 全跑真实内容；noResume=旧 host、resumeFails=续聊必败 */
+    const mkG52 = (opts = {}) => {
+      const g = {
+        created: [], resumed: [], setups: [], disposed: 0, sent: [], attached: [], renamed: [], lastListener: null,
+        resumeFailLeft: opts.resumeFails ? (opts.resumeFailTimes ?? Infinity) : 0,
+        get: (key) => (key === 'fs' ? fsD52 : undefined),
+        agents: {
+          async create(o) {
+            g.created.push(o)
+            const rec = { sections: [], contexts: [], denied: [], handlers: {} }
+            g.setups.push(rec)
+            await o.setup(setupCtx52(rec))
+            return { dispose() { g.disposed++ }, agent: { session: {}, followup(m) { g.sent.push(m) }, cancel() {} } }
+          },
+          ...(opts.noResume ? {} : {
+            async resume(o) {
+              g.resumed.push(o)
+              if (g.resumeFailLeft > 0) { g.resumeFailLeft--; throw new Error('persisted session gone') }
+              const rec = { sections: [], contexts: [], denied: [], handlers: {} }
+              g.setups.push(rec)
+              await o.setup(setupCtx52(rec))
+              return { dispose() { g.disposed++ }, agent: { session: {}, followup(m) { g.sent.push(m) }, cancel() {} } }
+            },
+          }),
+        },
+        agentDefaultModel: { currentSelection: () => ({ provider: 'host-p', model: 'host-m' }) },
+        agentPresets: { async mount() {} },
+        sessionTitle: { rename: (_s, t) => { g.renamed.push(t) } },
+        tools: { get: () => undefined },
+        on(event, fn) { if (event === 'session/event') g.lastListener = fn; return () => {} },
+        effect(fn) { const d = fn(); return typeof d === 'function' ? d : undefined },
+      }
+      return g
+    }
+    const advisor52 = (g) => createChatAdvisor({
+      g, log: () => {}, logErr: () => {}, store: store52,
+      projectPath: () => '/tmp/proj',
+      presets: { defaultId: 'standard', refresh() {}, list() { return [] }, known() { return true }, resolveWorkerPreset: async (w) => w || 'standard' },
+      linker: { attachWorkerSession(id) { g.attached.push(id) }, nameWorkerSession() {}, backfillWorkerSessions: async () => 0 },
+    })
+    const settle52 = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
+    const notices52 = (chat, projectId) => chat.poll({ projectId, since: 0 }).items.filter((i) => i.kind === 'notice').map((i) => i.text)
+
+    // 1) 重启模拟：创建 → send（会话 id=X 建立）→ disposeAll → 重建 advisor（hydrate）→ 再 send → resume 续聊
+    {
+      const gA = mkG52()
+      const chatA = advisor52(gA)
+      await chatA.send({ projectId: 'ws-1', text: '重启前' })
+      const X = gA.created[0].sessionId
+      const before = chatA.poll({ projectId: 'ws-1', since: 0 })
+      const lastSeqBefore = before.items[before.items.length - 1].seq
+      chatA.saveTick()
+      await settle52()
+      chatA.disposeAll()
+      // 模拟 host 重启：全新 advisor 读同一落盘文件（feed 回看 + dshSessionId 恢复）
+      const gB = mkG52()
+      const chatB = advisor52(gB)
+      await settle52()
+      await chatB.send({ projectId: 'ws-1', text: '重启后第一句' })
+      check('DSH-52 重启模拟：复活优先 agents.resume 且 resumeSessionId=原会话 id（不 create）',
+        gB.resumed.length === 1 && gB.created.length === 0 && gB.resumed[0].resumeSessionId === X)
+      check('DSH-52 重启模拟：resume 带 agentOptions（DSH-45 生效选择 = Host 当前）',
+        gB.resumed[0].agentOptions.provider === 'host-p' && gB.resumed[0].agentOptions.model === 'host-m')
+      const recB = gB.setups[gB.setups.length - 1]
+      check('DSH-52 重启模拟：setup 重挂规划师组合（complete 人设 + 执行工具围栏 + board 注入）',
+        recB.sections.length === 1 && recB.sections[0].complete === true && recB.sections[0].name === 'deployment:persona'
+        && recB.denied.includes('bash') && recB.contexts.length === 1 && recB.contexts[0].name === 'aido:board')
+      const after = chatB.poll({ projectId: 'ws-1', since: 0 })
+      check('DSH-52 重启模拟：feed 连续（seq 续写）且恢复 notice 出现',
+        after.items.length === before.items.length + 1 && after.items[after.items.length - 1].seq === lastSeqBefore + 1
+        && after.items.some((i) => i.kind === 'notice' && i.text.includes('会话已恢复（上下文完整回载）')))
+      // 路由表保持同一 id：原会话 id 的事件仍路由进同一 feed（不再一号一换）
+      gB.lastListener({ id: X }, { type: 'user/message', data: { content: [{ type: 'text', text: '续聊消息' }] } })
+      check('DSH-52 重启模拟：路由表保持原会话 id（事件仍路由进同一 feed）',
+        chatB.poll({ projectId: 'ws-1', since: 0 }).items.some((i) => i.kind === 'user' && i.text === '续聊消息'))
+      chatB.saveTick()
+      await settle52()
+      check('DSH-52 重启模拟：dshSessionId 保持 X 且随 v4 落盘',
+        blob52().version === 4 && blob52().sessions[Object.keys(blob52().sessions)[0]].dshSessionId === X)
+      check('DSH-52 重启模拟：linker 幂等重挂原会话 + 标题沿用',
+        gB.attached.includes(X) && gB.renamed.includes('AIDO 规划助手 · 测试项目'))
+      chatB.disposeAll()
+    }
+
+    // 2) resume 抛错 → 回落 create：新 id 写回 ChatMeta 并落盘、feed 含「无法恢复」notice、不抛出
+    {
+      files52.clear()
+      const gC = mkG52()
+      const chatC = advisor52(gC)
+      await chatC.send({ projectId: 'ws-1', text: '第一句' }) // 干净起步：直接 create
+      const oldId = gC.created[0].sessionId
+      chatC.saveTick()
+      await settle52()
+      chatC.disposeAll()
+      // 重启 + resume 必败（会话已被持久化层清理的模拟）
+      const gD = mkG52({ resumeFails: true })
+      const chatD = advisor52(gD)
+      await settle52()
+      await chatD.send({ projectId: 'ws-1', text: '重启后' }) // 不抛出即通过
+      const newId = gD.created[0].sessionId
+      check('DSH-52 回落：resume 抛错后回落 create（先 resume 后 create 各一次，不外抛）',
+        gD.resumed.length === 1 && gD.created.length === 1 && gD.resumed[0].resumeSessionId === oldId && newId !== oldId)
+      check('DSH-52 回落：feed 含「无法恢复」notice（带原因与新开会话说明）',
+        notices52(chatD, 'ws-1').some((t) => t.includes('原会话上下文无法恢复') && t.includes('persisted session gone') && t.includes('已新开会话继续')))
+      chatD.saveTick()
+      await settle52()
+      const metaIdD = Object.keys(blob52().sessions)[0]
+      check('DSH-52 回落：新会话 id 写回 ChatMeta 并落盘',
+        blob52().sessions[metaIdD].dshSessionId === newId)
+      // 回落之后再复活：续聊目标是写回的新 id
+      chatD.disposeAll()
+      const gE = mkG52()
+      const chatE = advisor52(gE)
+      await settle52()
+      await chatE.send({ projectId: 'ws-1', text: '再次重启后' })
+      check('DSH-52 回落：下次复活续聊写回的新 id（写回生效）',
+        gE.resumed.length === 1 && gE.created.length === 0 && gE.resumed[0].resumeSessionId === newId)
+      chatE.disposeAll()
+    }
+
+    // 3) 旧 host 无 agents.resume（undefined）→ 静默回落 create（升级前行为，不发「无法恢复」）
+    {
+      files52.clear()
+      const gF = mkG52({ noResume: true })
+      const chatF = advisor52(gF)
+      await chatF.send({ projectId: 'ws-1', text: '旧 host 第一句' })
+      chatF.saveTick()
+      await settle52()
+      chatF.disposeAll()
+      const gG2 = mkG52({ noResume: true })
+      const chatG2 = advisor52(gG2)
+      await settle52()
+      await chatG2.send({ projectId: 'ws-1', text: '旧 host 重启后' })
+      check('DSH-52 旧 host：无 agents.resume 静默回落 create（不尝试 resume、不抛错）',
+        gG2.created.length === 1 && gG2.resumed.length === 0)
+      const notes = notices52(chatG2, 'ws-1')
+      check('DSH-52 旧 host：不发「无法恢复」notice（只有就绪通知，升级前行为）',
+        !notes.some((t) => t.includes('无法恢复')) && notes.some((t) => t.includes('已就绪')))
+      chatG2.disposeAll()
+    }
+
+    // 4) v3 存量 blob（sessions 无 dshSessionId 字段）hydrate 正常、首句发言走 create 并补记 id（v4 落盘）
+    {
+      files52.set('mem://.dsh/taskboard-chat.json', JSON.stringify({
+        version: 3,
+        sessions: { 'meta-v3': { projectId: 'ws-1', title: 'v3 旧会话', createdAt: '2026-08-30T00:00:00.000Z', lastActiveAt: '2026-08-30T00:00:00.000Z', seq: 2, items: [
+          { seq: 1, kind: 'user', text: 'v3 旧问题' },
+          { seq: 2, kind: 'assistant', text: 'v3 旧回答' },
+        ] } },
+      }))
+      const gH = mkG52()
+      const chatH = advisor52(gH)
+      await settle52()
+      const st = chatH.status({ projectId: 'ws-1' })
+      check('DSH-52 v3 存量：hydrate 正常（会话列表 + feed 完整回放，不迁移报错）',
+        st.sessions.length === 1 && st.sessions[0].title === 'v3 旧会话'
+        && chatH.poll({ projectId: 'ws-1', sessionId: 'meta-v3', since: 0 }).items.length === 2)
+      await chatH.send({ projectId: 'ws-1', sessionId: 'meta-v3', text: 'v3 会话的第一句新话' })
+      check('DSH-52 v3 存量：无 dshSessionId 视为待创建——首句发言走 create（不 resume）',
+        gH.created.length === 1 && gH.resumed.length === 0 && gH.created[0].sessionId.startsWith('aido-chat-'))
+      chatH.saveTick()
+      await settle52()
+      check('DSH-52 v3 存量：新 id 补记进元会话并以 v4 落盘',
+        blob52().version === 4 && blob52().sessions['meta-v3'].dshSessionId === gH.created[0].sessionId)
+      chatH.disposeAll()
+    }
+
+    // 5) DSH-45 复活钉模型：resume 与 create 同语义——项目级自定义选择 + 活 ref 原地更新不回归
+    {
+      files52.clear()
+      const gI = mkG52()
+      const chatI = advisor52(gI)
+      await chatI.setmodel({ projectId: 'ws-1', provider: 'prov-x', model: 'custom-m', reasoningEffort: 'max' })
+      await chatI.send({ projectId: 'ws-1', text: '自定义模型首句' })
+      const xid = gI.created[0].sessionId
+      check('DSH-52 复活钉模型：create 用项目级自定义选择（现状）',
+        gI.created.length === 1 && gI.created[0].agentOptions.provider === 'prov-x' && gI.created[0].agentOptions.model === 'custom-m')
+      chatI.saveTick()
+      await settle52()
+      chatI.disposeAll()
+      const gJ = mkG52()
+      const chatJ = advisor52(gJ)
+      await settle52()
+      await chatJ.send({ projectId: 'ws-1', text: '自定义模型复活' })
+      check('DSH-52 复活钉模型：resume 同样钉住项目级自定义选择（DSH-45 创建/复活同语义）',
+        gJ.resumed.length === 1 && gJ.resumed[0].resumeSessionId === xid && gJ.created.length === 0
+        && gJ.resumed[0].agentOptions.provider === 'prov-x' && gJ.resumed[0].agentOptions.model === 'custom-m')
+      // resume setup 的活 ref 钩子照常注册：assemble 记快照、request 覆写请求头（DSH-45 语义不回归）
+      const recJ = gJ.setups[gJ.setups.length - 1]
+      const assembled = await recJ.handlers['system-prompt/assemble']('e', 'c', async () => ({ variables: {} }))
+      const req = await recJ.handlers['agent/request']('e', async () => ({ provider: 'orig', model: 'orig' }))
+      check('DSH-52 复活钉模型：resume 的活 ref 钩子注入自定义 provider/model/effort',
+        assembled.variables.provider === 'prov-x' && assembled.variables.model === 'custom-m'
+        && req.provider === 'prov-x' && req.model === 'custom-m' && req.reasoningEffort === 'max')
+      chatJ.disposeAll()
+    }
   }
 
   const failed = results.filter((x) => !x).length

@@ -4,8 +4,8 @@
 // guard 统一等待持久化 loaded 后执行领域方法，错误按 code 结构化回传。
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { fail, str, messageOf } from './validate'
-import { findProject } from './store'
-import { STATUSES } from './types'
+import { findProject, automationConfigOf } from './store'
+import { clampMaxConcurrent, STATUSES } from './types'
 import type { TaskStore } from './types'
 import type { TaskDomain } from './domain'
 import type { TaskScheduler } from './auto'
@@ -111,6 +111,7 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
       return { projectId: project.id, presetId: wanted }
     },
     'taskboard.task.create': domain.createTask,
+    // DSH-30/41：args 原样透传 domain.humanTransition（无字段白名单）——cascade 级联参数自动可达，无需新方法
     'taskboard.task.transition': domain.humanTransition,
     'taskboard.task.comment': domain.humanComment,
     // 详情：叠加 sessionRunning（DSH-15）——详情抽屉据此显示 运行中/已结束
@@ -122,23 +123,32 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
       return data
     },
     'taskboard.task.update': domain.taskUpdate,
+    // DSH-47：验收权放权/收回（人类专属；client 专用路由，模型工具刻意不提供——权威分离）
+    'taskboard.task.acceptance': domain.taskAcceptance,
     'taskboard.task.delete': domain.taskDelete,
     'taskboard.category.create': domain.categoryCreate,
     'taskboard.category.rename': domain.categoryRename,
     'taskboard.category.delete': domain.categoryDelete,
+    // DSH-28：响应携带 maxConcurrent（项目级并发配置），看板并发选择器据此回显
     'taskboard.automation': (a) => {
       const projectId = str(a.projectId, 'projectId', 64)
       findProject(store, projectId)
+      const config = automationConfigOf(store, projectId)
       // ended（DSH-15）：最近结束的 Worker 会话 id，看板轮询到即刷新浏览器会话基线
-      return { enabled: store.automation[projectId] === true, active: scheduler.autoActiveCount(projectId), ended: sessionView.recentlyEnded() }
+      return { enabled: config.enabled, maxConcurrent: config.maxConcurrent, active: scheduler.autoActiveCount(projectId), ended: sessionView.recentlyEnded() }
     },
+    // DSH-28：maxConcurrent 可选——缺省沿用现值，非法值经 clampMaxConcurrent 拉回 1-8（完全非法回落 1）
     'taskboard.automation.set': (a) => {
       const projectId = str(a.projectId, 'projectId', 64)
       findProject(store, projectId)
-      store.automation[projectId] = a.enabled === true
+      const enabled = a.enabled === true
+      const maxConcurrent = a.maxConcurrent === undefined
+        ? automationConfigOf(store, projectId).maxConcurrent
+        : clampMaxConcurrent(a.maxConcurrent)
+      store.automation[projectId] = { enabled, maxConcurrent }
       persist()
-      if (store.automation[projectId]) scheduler.autoTick()
-      return { enabled: store.automation[projectId] === true, active: scheduler.autoActiveCount(projectId), ended: sessionView.recentlyEnded() }
+      if (enabled) scheduler.autoTick()
+      return { enabled, maxConcurrent, active: scheduler.autoActiveCount(projectId), ended: sessionView.recentlyEnded() }
     },
     // DSH-15：会话存在性/运行态/可打开性——详情抽屉「查看会话」点击时先问询
     'taskboard.session.view': (a) => {
@@ -171,6 +181,16 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
     'chat.cancel': (a) => {
       findProject(store, str(a.projectId, 'projectId', 64))
       return chat.cancel(a)
+    },
+    // DSH-45：规划助手模型目录（llm 服务按官方 buildModelCatalog 配方）+ 当前生效选择
+    'chat.models': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.models(a)
+    },
+    // DSH-45：设置/清除项目级规划助手模型选择（provider/model 缺省 = 清除恢复「跟随主机」）
+    'chat.setmodel': (a) => {
+      findProject(store, str(a.projectId, 'projectId', 64))
+      return chat.setmodel(a)
     },
   }
 

@@ -232,12 +232,29 @@ function injectTaskboardStyles() {
     // 不设 overflow:hidden——分隔条钉在右缘并外扩 3px 骑跨边框线，裁切会吃掉拖拽热区。
     ".tb-left{flex:0 0 auto;position:relative;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--dsw-alias-border-l1);}",
     // 切换行占原分类标题位置（返工反馈：上下堆叠太占空间，改二选一切换）；
-    // 视觉沿用分类小标题规格，选中项以「分类行选中」同款 9% 底色点亮
-    ".tb-left-tabs{display:flex;align-items:center;gap:2px;padding:8px 8px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);}",
+    // 视觉沿用分类小标题规格，选中项以「分类行选中」同款 9% 底色点亮；
+    // position:relative 是 DSH-44 设置弹层（.tb-setwrap）的定位锚点
+    ".tb-left-tabs{position:relative;display:flex;align-items:center;gap:2px;padding:8px 8px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);}",
     ".tb-left-tab{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:6px;cursor:pointer;}",
     ".tb-left-tab:hover{color:var(--dsw-alias-label-primary);}",
     ".tb-left-tab.on{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);}",
     ".tb-left-tab:disabled{opacity:.4;cursor:default;}",
+    // ─── DSH-44：左栏「分类 | 助手」行右侧设置入口 + 项目设置弹层 ───
+    // 齿轮按钮 margin-left:auto 推到行最右，高亮口径与 .tb-left-tab.on 同款 9% 底色
+    ".tb-left-gear{margin-left:auto;flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border:none;background:transparent;border-radius:6px;color:var(--dsw-alias-label-tertiary);cursor:pointer;padding:0;}",
+    ".tb-left-gear:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}",
+    ".tb-left-gear.on{background:color-mix(in srgb,var(--dsw-alias-label-primary) 9%,transparent);color:var(--dsw-alias-label-primary);}",
+    ".tb-left-gear:disabled{opacity:.4;cursor:default;}",
+    // 弹层挂在切换行下方：bk 铺视口承接「点弹层外关闭」（透明、只吃一次点击关面板），
+    // 面板 z 高于 bk 才能交互；wrap z:15 压过左栏内容与分隔条（auto）、让位任务弹窗（.tb-modal z:20）
+    ".tb-setwrap{position:absolute;top:calc(100% + 6px);right:8px;z-index:15;}",
+    ".tb-set-bk{position:fixed;inset:0;z-index:9400;}",
+    ".tb-setpanel{position:relative;z-index:9500;width:300px;display:flex;flex-direction:column;gap:10px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-overlay));border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);}",
+    ".tb-set-h{font-size:11px;font-weight:600;color:var(--dsw-alias-label-tertiary);text-transform:uppercase;letter-spacing:.04em;margin:0;}",
+    ".tb-set-item{display:flex;flex-direction:column;gap:4px;}",
+    ".tb-set-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}",
+    ".tb-set-t{font-size:13px;color:var(--dsw-alias-label-primary);}",
+    ".tb-set-d{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary);}",
     // 面板在左栏内占满切换行以下全部高度；右边框由 .tb-left 统一承担
     ".tb-left .tb-side{flex:1 1 auto;min-height:0;width:auto;border-right:none;}",
     // 分隔条钉左栏右缘、外扩 3px 对中 6px 热区；绝对定位不占流内空间
@@ -334,6 +351,12 @@ function injectTaskboardStyles() {
     ".tb-fixedparent{display:flex;align-items:center;height:38px;padding:0 12px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;color:var(--dsw-alias-label-primary);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
     // DSH-14 返工（依赖序）：详情抽屉的未完成依赖告警横幅（子任务是依赖项，先执行子任务）
     ".tb-depwarn{display:flex;gap:6px;align-items:flex-start;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 12%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:6px 0;}",
+    // DSH-50：待助手验收提示行（in_review 且放权时）——信息性提示非告警，业务蓝区别于 ⛔ 依赖告警；
+    // 贴滚动区顶部（margin-top:0 对齐 .tb-db 首元素），人类验收按钮不隐藏不降级
+    ".tb-acchint{display:flex;gap:6px;align-items:flex-start;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);font-size:12px;line-height:1.55;border-radius:8px;padding:8px 10px;margin:0 0 6px;}",
+    // DSH-29：前置依赖行的移除按钮（✕ 小型透明按钮，悬停转警示色）
+    ".tb-depdel{flex:none;background:transparent;border:none;padding:0 4px;font-size:12px;line-height:1;color:var(--dsw-alias-label-tertiary);cursor:pointer;}",
+    ".tb-depdel:hover{color:var(--dsw-alias-state-warn-primary);}",
     // ─── DSH-15：会话回放查看器（tb-sv）───
     ".tb-sv{width:min(860px,94%);height:min(76vh,860px);background:var(--dsw-specific-menu,var(--dsw-alias-bg-overlay));border:1px solid var(--dsw-alias-border-l1);border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;box-shadow:0 16px 48px rgba(0,0,0,.3);}",
     ".tb-sv-h{display:flex;align-items:center;gap:10px;}",
@@ -366,6 +389,11 @@ function injectTaskboardStyles() {
     ".tbcc-head .tbcc-title{flex:0 1 auto;}",
     ".tbcc-spacer{flex:1;}",
     ".tbcc-sessSel{max-width:120px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}",
+    // DSH-45：规划助手模型/推理等级选择器（与会话选择器同款视觉；独立类名避免与 .tbcc-sessSel 的既有查询混淆）
+    ".tbcc-modelSel{max-width:150px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}",
+    ".tbcc-effortSel{max-width:92px;height:26px;padding:0 4px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;}",
+    // DSH-45：目录不可用时的只读回显文本（当前生效选择 + 失败提示 title）
+    ".tbcc-modelRo{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-tertiary);cursor:default;}",
     ".tbcc-sessNew{flex:none;width:26px;height:26px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1;cursor:pointer;}",
     ".tbcc-sessNew:hover{color:var(--dsw-alias-label-primary);}",
     ".tbcc-scroll{flex:1;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px;}",
@@ -567,6 +595,25 @@ function descendantIdsOf(tasks, rootId) {
   }
   return out;
 }
+function acceptanceViewOf(task) {
+  const effective = task.effectiveAcceptanceBy === "planner" ? "planner" : "human";
+  const raw = task.inheritedFrom;
+  let inheritedFrom = null;
+  if (typeof raw === "string" && raw !== "") {
+    inheritedFrom = { id: "", identifier: raw };
+  } else if (raw !== null && typeof raw === "object" && typeof raw.identifier === "string" && raw.identifier !== "") {
+    const shape = raw;
+    inheritedFrom = { id: typeof shape.id === "string" ? shape.id : "", identifier: shape.identifier };
+  }
+  return { effective, inheritedFrom };
+}
+function acceptanceBadgeText(view) {
+  if (view.effective !== "planner") return "\u9A8C\u6536\uFF1A\u4EBA\u7C7B";
+  return view.inheritedFrom !== null ? `\u9A8C\u6536\uFF1A\u89C4\u5212\u52A9\u624B\uFF08\u7EE7\u627F\u81EA ${view.inheritedFrom.identifier}\uFF09` : "\u9A8C\u6536\uFF1A\u89C4\u5212\u52A9\u624B";
+}
+
+// src/types.ts
+var MAX_AUTO_CONCURRENT = 8;
 
 // src/client/components/Sel.tsx
 var import_react2 = require("react");
@@ -575,13 +622,22 @@ function ArrowIcon() {
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("svg", { className: "tb-dd-a", viewBox: "0 0 10 6", width: 10, height: 6, "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M1 1l4 4 4-4", fill: "none", stroke: "currentColor", strokeWidth: "1.5", strokeLinecap: "round", strokeLinejoin: "round" }) });
 }
 function Sel(props) {
-  const { value, options, onChange } = props;
+  const { value, options, onChange, disabled } = props;
   const [open2, setOpen2] = (0, import_react2.useState)(false);
   const current = options.find((option) => option.value === value);
-  const trigger = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: open2 ? "tb-dd-t tb-o" : "tb-dd-t", onClick: () => setOpen2(!open2), children: [
-    current !== void 0 ? current.label : "\u2026",
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ArrowIcon, {})
-  ] });
+  const trigger = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+    "button",
+    {
+      type: "button",
+      disabled: disabled === true,
+      className: open2 ? "tb-dd-t tb-o" : "tb-dd-t",
+      onClick: () => setOpen2(!open2),
+      children: [
+        current !== void 0 ? current.label : "\u2026",
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ArrowIcon, {})
+      ]
+    }
+  );
   if (!open2) return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "tb-dd", children: trigger });
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "tb-dd", children: [
     trigger,
@@ -1499,8 +1555,16 @@ function taskCardChips(task, categoryName, presetName, links) {
   const open2 = task.subtaskOpen ?? 0;
   if (total > 0) chips.push({ className: "cat", text: `\u21B3 \u5B50\u4EFB\u52A1 ${done}/${total}` });
   if (open2 > 0) chips.push({ className: "bl", text: `\u26D4 \u4F9D\u8D56\u672A\u5B8C\u6210\xD7${open2}` });
+  const depTotal = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0;
+  const depOpen = task.dependsOnOpen ?? 0;
+  if (depTotal > 0) chips.push({ className: "cat", text: `\u21A4 \u524D\u7F6E ${Math.max(0, depTotal - depOpen)}/${depTotal}` });
+  if (depOpen > 0) chips.push({ className: "bl", text: `\u26D4 \u524D\u7F6E\u672A\u5B8C\u6210\xD7${depOpen}` });
   if (task.claimedBy !== null) chips.push({ text: "\u5DF2\u8BA4\u9886" });
-  if (task.status === "in_review") chips.push({ className: "ir", text: "\u7B49\u5F85\u4EBA\u5DE5\u9A8C\u6536" });
+  const acceptance = acceptanceViewOf(task);
+  if (acceptance.effective === "planner") chips.push({ className: "cat", text: "\u{1F91D} \u52A9\u624B\u9A8C\u6536" });
+  if (task.status === "in_review") {
+    chips.push({ className: "ir", text: acceptance.effective === "planner" ? "\u5F85\u89C4\u5212\u52A9\u624B\u9A8C\u6536" : "\u7B49\u5F85\u4EBA\u5DE5\u9A8C\u6536" });
+  }
   return chips;
 }
 function TaskCard(props) {
@@ -1772,6 +1836,19 @@ function lastStreaming(lines) {
   }
   return void 0;
 }
+function modelKey(provider, model) {
+  return JSON.stringify([provider, model]);
+}
+function parseModelKey(key) {
+  try {
+    const arr = JSON.parse(key);
+    if (Array.isArray(arr) && arr.length === 2 && typeof arr[0] === "string" && typeof arr[1] === "string") {
+      return [arr[0], arr[1]];
+    }
+  } catch {
+  }
+  return null;
+}
 function mergeItem(lines, item) {
   switch (item.kind) {
     case "user":
@@ -1827,6 +1904,7 @@ function ChatPanel(props) {
   const [error, setError] = (0, import_react11.useState)("");
   const [sessions, setSessions] = (0, import_react11.useState)([]);
   const [sessId, setSessId] = (0, import_react11.useState)("");
+  const [cat, setCat] = (0, import_react11.useState)(null);
   const sessIdRef = (0, import_react11.useRef)("");
   const sinceRef = (0, import_react11.useRef)(0);
   const listRef = (0, import_react11.useRef)(null);
@@ -1885,6 +1963,63 @@ function ChatPanel(props) {
       stop2();
     };
   }, [projectId, ctx]);
+  (0, import_react11.useEffect)(function() {
+    let alive = true;
+    setCat(null);
+    call("chat.models", { projectId }).then(function(r) {
+      if (!alive || r === null || typeof r !== "object") return;
+      setCat({
+        groups: Array.isArray(r.groups) ? r.groups : [],
+        failures: Array.isArray(r.failures) ? r.failures : [],
+        effective: r.effective ?? null,
+        custom: r.custom === true
+      });
+    }).catch(function() {
+    });
+    return function() {
+      alive = false;
+    };
+  }, [projectId]);
+  async function applyModel(key) {
+    if (cat === null) return;
+    try {
+      if (key === "") {
+        const r2 = await call("chat.setmodel", { projectId });
+        setCat({ ...cat, effective: r2.effective ?? null, custom: false });
+        return;
+      }
+      const pair = parseModelKey(key);
+      if (pair === null) return;
+      const entry = cat.groups.find((gp) => gp.id === pair[0])?.models.find((m) => m.id === pair[1]);
+      const efforts = entry?.reasoning?.efforts;
+      const args = {
+        projectId,
+        provider: pair[0],
+        model: pair[1]
+      };
+      if (efforts !== void 0 && efforts.length > 0) {
+        args.reasoningEffort = entry?.reasoning?.defaultEffort ?? efforts[0].id;
+      }
+      const r = await call("chat.setmodel", args);
+      setCat({ ...cat, effective: r.effective ?? null, custom: true });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+  async function applyEffort(effortId) {
+    if (cat === null || cat.effective === null || !cat.custom) return;
+    try {
+      const r = await call("chat.setmodel", {
+        projectId,
+        provider: cat.effective.provider,
+        model: cat.effective.model,
+        reasoningEffort: effortId
+      });
+      setCat({ ...cat, effective: r.effective ?? null, custom: true });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
   function switchSession(id) {
     if (id === sessIdRef.current) return;
     sessIdRef.current = id;
@@ -1954,6 +2089,20 @@ function ChatPanel(props) {
     const title = firstLine !== "" ? firstLine.slice(0, 120) : "\u6765\u81EA\u89C4\u5212\u52A9\u624B\u7684\u4EFB\u52A1";
     onComposeTask(title, text);
   }
+  const eff = cat !== null ? cat.effective : null;
+  const custom = cat !== null && cat.custom;
+  const groups = cat !== null ? cat.groups : [];
+  const hasCatalog = groups.length > 0;
+  const selGroup = custom && eff !== null ? groups.find((gp) => gp.id === eff.provider) : void 0;
+  const selModel = selGroup !== void 0 && eff !== null ? selGroup.models.find((m) => m.id === eff.model) : void 0;
+  const selEfforts = selModel?.reasoning?.efforts;
+  const CUSTOM_KEY = "__custom__";
+  const modelValue = !custom || eff === null ? "" : selModel !== void 0 ? modelKey(eff.provider, eff.model) : CUSTOM_KEY;
+  const showEffortSel = custom && eff !== null && selEfforts !== void 0 && selEfforts.length > 0;
+  const effortOptions = showEffortSel && selEfforts !== void 0 && eff !== null ? eff.reasoningEffort === void 0 || selEfforts.some((e2) => e2.id === eff.reasoningEffort) ? selEfforts : [...selEfforts, { id: eff.reasoningEffort, name: eff.reasoningEffort }] : [];
+  const effortValue = showEffortSel && selEfforts !== void 0 && eff !== null ? eff.reasoningEffort ?? selModel?.reasoning?.defaultEffort ?? selEfforts[0].id : "";
+  const roText = eff !== null ? `${eff.provider} / ${eff.model}${eff.reasoningEffort !== void 0 ? ` \xB7 ${eff.reasoningEffort}` : ""}` : "\u8DDF\u968F\u4E3B\u673A";
+  const roTitle = cat !== null && cat.failures.length > 0 ? `\u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u7528\uFF1A${cat.failures.map((f) => `${f.name}: ${f.message}`).join("\uFF1B")}` : "\u6A21\u578B\u76EE\u5F55\u4E0D\u53EF\u7528\uFF08\u5F53\u524D\u8DDF\u968F Host \u6A21\u578B\u9009\u62E9\uFF09";
   const hasAssistant = lastAssistant() !== "";
   const empty = lines.length === 0;
   const rows = lines.map(function(line, i) {
@@ -1984,6 +2133,40 @@ function ChatPanel(props) {
         projectName
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-spacer" }),
+      hasCatalog ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+        "select",
+        {
+          className: "tbcc-modelSel",
+          value: modelValue,
+          title: "\u89C4\u5212\u52A9\u624B\u6A21\u578B\uFF08\u9879\u76EE\u7EA7\uFF1B\u300C\u8DDF\u968F\u4E3B\u673A\u300D= \u7528 Host \u5F53\u524D\u9009\u62E9\uFF0C\u4E0E Worker \u6D3E\u5DE5\u6A21\u578B\u4E92\u4E0D\u5F71\u54CD\uFF09",
+          onChange: (e) => applyModel(e.target.value),
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: "", children: "\u8DDF\u968F\u4E3B\u673A\uFF08\u9ED8\u8BA4\uFF09" }),
+            custom && eff !== null && selModel === void 0 && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("option", { value: CUSTOM_KEY, children: [
+              eff.provider,
+              " / ",
+              eff.model
+            ] }),
+            groups.map(function(gp) {
+              return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("optgroup", { label: gp.name, children: gp.models.map(function(m) {
+                return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: modelKey(gp.id, m.id), children: m.name }, gp.id + "\0" + m.id);
+              }) }, gp.id);
+            })
+          ]
+        }
+      ) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "tbcc-modelRo", title: roTitle, children: roText }),
+      showEffortSel && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+        "select",
+        {
+          className: "tbcc-effortSel",
+          value: effortValue,
+          title: "\u63A8\u7406\u7B49\u7EA7\uFF08Max\uFF09",
+          onChange: (e) => applyEffort(e.target.value),
+          children: effortOptions.map(function(ef) {
+            return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("option", { value: ef.id, children: ef.name }, ef.id);
+          })
+        }
+      ),
       /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
         "select",
         {
@@ -2155,19 +2338,69 @@ function authorityActionsOf(status) {
       return [{ action: "reopen", label: "\u91CD\u65B0\u6253\u5F00 \u2192 \u5F85\u8BA4\u9886" }];
   }
 }
+var CASCADE_BATCH = {
+  approve: { from: ["backlog"], batchLabel: "\u4E00\u952E\u6279\u51C6 \u2192 \u5F85\u8BA4\u9886", verb: "\u6279\u51C6", target: " \u2192 \u5F85\u8BA4\u9886", skipReason: "\u975E\u8349\u7A3F\u72B6\u6001" },
+  cancel: { from: ["backlog", "todo", "in_progress", "in_review", "blocked"], batchLabel: "\u4E00\u952E\u53D6\u6D88", verb: "\u53D6\u6D88", target: "", skipReason: "\u72B6\u6001\u4E0D\u7B26" },
+  reopen: { from: ["done", "canceled"], batchLabel: "\u4E00\u952E\u91CD\u5F00", verb: "\u91CD\u5F00", target: " \u2192 \u5F85\u8BA4\u9886", skipReason: "\u72B6\u6001\u4E0D\u7B26" },
+  accept: { from: ["in_review"], batchLabel: "\u4E00\u952E\u9A8C\u6536", verb: "\u9A8C\u6536", target: " \u2192 \u5DF2\u5B8C\u6210", skipReason: "\u72B6\u6001\u4E0D\u7B26" }
+};
 function depsRank(sub) {
   return sub.status === "done" || sub.status === "canceled" ? 1 : 0;
 }
 function TaskDetail(props) {
-  const { detail, categories, presets, tasks, defaultPresetName, sessions, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props;
+  const { detail, categories, presets, tasks, defaultPresetName, sessions, automation, onClose, onChanged, onActionError, onEdit, onOpenTask, onAddSubtask, onReplay, onBoardClose } = props;
   const task = detail.task;
+  const acceptance = acceptanceViewOf(task);
   const [confirmDelete, setConfirmDelete] = (0, import_react13.useState)(false);
+  const descendantSet = descendantIdsOf(tasks, task.id);
+  const cascadeCountOf = (action) => {
+    const spec = CASCADE_BATCH[action];
+    if (spec === void 0) return 0;
+    return tasks.filter((t) => t.id !== task.id && descendantSet.has(t.id) && spec.from.includes(t.status)).length;
+  };
+  const backlogDescendantCount = cascadeCountOf("approve");
   function transition(action) {
-    call("taskboard.task.transition", { taskId: task.id, version: task.version, action }).then(onChanged).catch(onActionError);
+    const cascading = cascadeCountOf(action) > 0;
+    call("taskboard.task.transition", {
+      taskId: task.id,
+      version: task.version,
+      action,
+      ...cascading ? { cascade: true } : {}
+    }).then((res) => {
+      const moved = Array.isArray(res.cascade) ? res.cascade.length : 0;
+      const skippedList = Array.isArray(res.skipped) ? res.skipped : [];
+      const spec = CASCADE_BATCH[action];
+      const verb = spec?.verb ?? "\u66F4\u65B0";
+      const target = spec?.target ?? "";
+      const skipReason = spec?.skipReason ?? "\u72B6\u6001\u4E0D\u7B26";
+      const skippedNames = skippedList.map((s) => s.identifier).join("\u3001");
+      let capacityHint = "";
+      if (cascading && action === "approve" && automation != null) {
+        const pendingCount = 1 + backlogDescendantCount;
+        if (pendingCount > automation.maxConcurrent) {
+          capacityHint = `\uFF1B\u5F53\u524D\u5E76\u53D1\u4E0A\u9650 ${automation.maxConcurrent}\uFF0C\u5E76\u884C\u4EFB\u52A1\u5C06\u9010\u4E2A\u6D3E\u53D1\uFF0C\u53EF\u5728\u770B\u677F\u5934\u90E8\u300C\u5E76\u884C ${automation.maxConcurrent}\u300D\u8C03\u9AD8`;
+        }
+      }
+      if (moved > 0 && skippedList.length > 0) showToast(`\u5DF2${verb} ${moved + 1} \u4E2A\uFF0C\u8DF3\u8FC7 ${skippedList.length} \u4E2A\uFF08${skipReason}\uFF09\uFF1A${skippedNames}${capacityHint}`);
+      else if (moved > 0) showToast(`\u5DF2\u4E00\u952E${verb} ${moved + 1} \u4E2A${target}${capacityHint}`);
+      else if (skippedList.length > 0) showToast(`\u5DF2${verb}\uFF0C\u8DF3\u8FC7 ${skippedList.length} \u4E2A\uFF08${skipReason}\uFF09\uFF1A${skippedNames}${capacityHint}`);
+      onChanged();
+    }).catch(onActionError);
   }
   function deleteTask() {
     call("taskboard.task.delete", { taskId: task.id, version: task.version }).then(() => {
       onClose();
+      onChanged();
+    }).catch(onActionError);
+  }
+  function toggleAcceptance() {
+    const toPlanner = acceptance.effective !== "planner";
+    call("taskboard.task.acceptance", {
+      taskId: task.id,
+      acceptanceBy: toPlanner ? "planner" : "human",
+      version: task.version
+    }).then(() => {
+      showToast(toPlanner ? "\u5DF2\u653E\u6743" : "\u5DF2\u6536\u56DE");
       onChanged();
     }).catch(onActionError);
   }
@@ -2190,6 +2423,16 @@ function TaskDetail(props) {
   }
   function updateParent(parentId2) {
     call("taskboard.task.update", { taskId: task.id, version: task.version, parentTaskId: parentId2 === "" ? null : parentId2 }).then(onChanged).catch(onActionError);
+  }
+  function updateDependsOn(next) {
+    call("taskboard.task.update", { taskId: task.id, version: task.version, dependsOn: next }).then(onChanged).catch(onActionError);
+  }
+  function addDependsOn(predecessorId) {
+    if (predecessorId === "" || depIds.includes(predecessorId)) return;
+    updateDependsOn([...depIds, predecessorId]);
+  }
+  function removeDependsOn(predecessorId) {
+    updateDependsOn(depIds.filter((id) => id !== predecessorId));
   }
   function comment(body) {
     return call("taskboard.task.comment", { taskId: task.id, version: task.version, body }).then(onChanged);
@@ -2250,7 +2493,7 @@ function TaskDetail(props) {
     { value: "", label: defaultPresetName !== "" ? `\u8DDF\u968F\u9879\u76EE\uFF08${defaultPresetName}\uFF09` : "\u8DDF\u968F\u9879\u76EE" },
     ...presets.map((p) => ({ value: p.id, label: p.name }))
   ];
-  const forbidden = descendantIdsOf(tasks, task.id);
+  const forbidden = descendantSet;
   const parentId = task.parentTaskId ?? "";
   const parentOptions = [
     { value: "", label: "\u65E0\u4E3B\u4EFB\u52A1\uFF08\u9876\u5C42\u4EFB\u52A1\uFF09" },
@@ -2264,6 +2507,15 @@ function TaskDetail(props) {
   const subtasksByDeps = subtaskList.slice().sort((a, b) => depsRank(a) - depsRank(b));
   const openIdentifiers = subtaskList.filter((s) => depsRank(s) === 0).map((s) => s.identifier).join("\u3001");
   const hasSession = task.sessionId !== null && task.sessionId !== "";
+  const depList = (Array.isArray(detail.dependsOn) ? detail.dependsOn : []).slice().sort((a, b) => depsRank(a) - depsRank(b));
+  const depIds = Array.isArray(task.dependsOn) ? task.dependsOn : [];
+  const depOpenCount = task.dependsOnOpen ?? depList.filter((d) => depsRank(d) === 0).length;
+  const depTotal = Math.max(depIds.length, depList.length);
+  const depOpenIdentifiers = depList.filter((d) => depsRank(d) === 0).map((d) => d.identifier).join("\u3001");
+  const dependsOptions = [
+    { value: "", label: "\u9009\u62E9\u524D\u7F6E\u4EFB\u52A1\u2026" },
+    ...tasks.filter((t) => t.id !== task.id && !depIds.includes(t.id)).map((t) => ({ value: t.id, label: `${t.identifier} ${t.title}` }))
+  ];
   return /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-detail", children: [
     /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dh", children: [
       /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dtop", children: [
@@ -2289,7 +2541,10 @@ function TaskDetail(props) {
           chips: [
             { className: `tb-${task.status}`, text: STATUS_LABELS[task.status] ?? task.status },
             { className: `p-${task.priority}`, text: `\u4F18\u5148\u7EA7 ${PRIORITY_LABELS[task.priority] ?? task.priority}` },
-            task.claimedBy !== null ? { text: `\u8BA4\u9886: ${task.claimedBy}` } : { text: "\u672A\u8BA4\u9886" }
+            task.claimedBy !== null ? { text: `\u8BA4\u9886: ${task.claimedBy}` } : { text: "\u672A\u8BA4\u9886" },
+            // DSH-50：验收人徽标——「验收：人类 / 规划助手 / 规划助手（继承自 DSH-XX）」
+            // （文案收口在 acceptanceBadgeText；放权态加 ip 高亮，人类态中性灰不误导）
+            { className: acceptance.effective === "planner" ? "ip" : "", text: acceptanceBadgeText(acceptance) }
           ]
         }
       ),
@@ -2323,15 +2578,30 @@ function TaskDetail(props) {
         ] })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-dops", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-act", title: "\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF08\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09", children: authorityActionsOf(task.status).map((action) => /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
-          "button",
-          {
-            className: action.primary === true ? "pri" : action.danger === true ? "dng" : "",
-            onClick: () => transition(action.action),
-            children: action.label
-          },
-          action.action
-        )) }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-act", title: "\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF08\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09", children: [
+          authorityActionsOf(task.status).map((action) => {
+            const batchCount = cascadeCountOf(action.action);
+            const batchSpec = CASCADE_BATCH[action.action];
+            const label = batchSpec !== void 0 && batchCount > 0 ? `${batchSpec.batchLabel}\uFF08\u542B ${batchCount} \u4E2A\u5B50\u4EFB\u52A1\uFF09` : action.label;
+            return /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+              "button",
+              {
+                className: action.primary === true ? "pri" : action.danger === true ? "dng" : "",
+                onClick: () => transition(action.action),
+                children: label
+              },
+              action.action
+            );
+          }),
+          /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(
+            "button",
+            {
+              title: acceptance.effective === "planner" ? "\u6536\u56DE\u540E\u6062\u590D\u4EBA\u7C7B\u4EB2\u81EA\u9A8C\u6536\uFF08\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF0C\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09" : "\u653E\u6743\u540E\u7531\u89C4\u5212\u52A9\u624B\u6267\u884C\u9A8C\u6536\uFF0C\u53EF\u968F\u65F6\u6536\u56DE\uFF08\u4EBA\u5DE5\u6743\u5A01\u64CD\u4F5C\uFF0C\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09",
+              onClick: toggleAcceptance,
+              children: acceptance.effective === "planner" ? "\u6536\u56DE\u9A8C\u6536\u6743" : "\u653E\u6743\u7ED9\u89C4\u5212\u52A9\u624B\u9A8C\u6536"
+            }
+          )
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-dops-sep", "aria-hidden": "true" }),
         /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-act", title: "\u4EFB\u52A1\u7BA1\u7406\uFF08\u7F16\u8F91 / \u5220\u9664\uFF0C\u6A21\u578B\u65E0\u6743\u6267\u884C\uFF09", children: [
           /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { onClick: () => {
@@ -2343,6 +2613,7 @@ function TaskDetail(props) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-db tb-scroll", children: [
+      task.status === "in_review" && acceptance.effective === "planner" && /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-acchint", role: "note", children: "\u5F85\u89C4\u5212\u52A9\u624B\u9A8C\u6536\uFF08\u4F60\u4ECD\u53EF\u4EB2\u81EA\u9A8C\u6536\uFF09" }),
       /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-sec", children: "\u5173\u8054\u4EFB\u52A1\uFF08\u5B50\u4EFB\u52A1 \u2194 \u4E3B\u4EFB\u52A1\uFF09" }),
       /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-linkrow", children: [
         /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\u2197 \u4E3B\u4EFB\u52A1" }),
@@ -2351,6 +2622,31 @@ function TaskDetail(props) {
           " \xB7 ",
           parent.title
         ] }) : /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\u65E0\uFF08\u9876\u5C42\u4EFB\u52A1\uFF09" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-linkrow", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("span", { className: "tb-sub", children: [
+        "\u21A4 \u524D\u7F6E\u4F9D\u8D56\uFF08",
+        depTotal > 0 ? `${depTotal - depOpenCount}/${depTotal}` : "0",
+        "\uFF09"
+      ] }) }),
+      depOpenCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-depwarn", role: "note", children: [
+        "\u26D4 \u524D\u7F6E\u4F9D\u8D56\u662F\u4E32\u884C\u7EA6\u675F\uFF1A\u8FD8\u6709 ",
+        depOpenCount,
+        " \u4E2A\u672A\u5B8C\u6210\uFF08",
+        depOpenIdentifiers,
+        "\uFF09\u3002\u9700\u5148\u5B8C\u6210\u5168\u90E8\u524D\u7F6E\u4F9D\u8D56\uFF0C\u672C\u4EFB\u52A1\u624D\u80FD\u88AB\u8BA4\u9886 / \u63D0\u4EA4\u9A8C\u6536\u3002"
+      ] }),
+      depList.map((dep) => /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-linkrow sub", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("button", { className: "tb-link", title: "\u6253\u5F00\u524D\u7F6E\u4EFB\u52A1", onClick: () => onOpenTask(dep.id), children: [
+          dep.identifier,
+          " \xB7 ",
+          dep.title
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: `tb-cp tb-${dep.status}`, children: STATUS_LABELS[dep.status] ?? dep.status }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("button", { className: "tb-depdel", title: "\u79FB\u9664\u524D\u7F6E\u4F9D\u8D56", onClick: () => removeDependsOn(dep.id), children: "\u2715" })
+      ] }, `dep-${dep.id}`)),
+      /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("div", { className: "tb-linkrow", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("span", { className: "tb-sub", children: "\uFF0B \u6DFB\u52A0\u524D\u7F6E" }),
+        /* @__PURE__ */ (0, import_jsx_runtime15.jsx)(Sel, { value: "", options: dependsOptions, onChange: addDependsOn })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime15.jsx)("div", { className: "tb-linkrow", children: /* @__PURE__ */ (0, import_jsx_runtime15.jsxs)("span", { className: "tb-sub", children: [
         "\u21B3 \u5B50\u4EFB\u52A1\uFF08",
@@ -2472,6 +2768,15 @@ function Splitter(props) {
 var import_jsx_runtime17 = require("react/jsx-runtime");
 var POLL_MS = 5e3;
 var UNCATEGORIZED = "none";
+var CONCURRENCY_OPTIONS = Array.from({ length: MAX_AUTO_CONCURRENT }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
+function clampConcurrency(value) {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(MAX_AUTO_CONCURRENT, Math.max(1, Math.round(n)));
+}
+function hasMaxConcurrent(value) {
+  return Number.isFinite(typeof value === "number" ? value : Number(value));
+}
 var LEFT_WIDTH = { min: 320, max: 720, def: 460 };
 var LEFT_WIDTH_KEY = "tb:width:left";
 var RIGHT_WIDTH = { min: 320, max: 720, def: 460 };
@@ -2514,6 +2819,20 @@ function saveProjLast(id) {
 function FullscreenIcon({ active }) {
   return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("svg", { width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", style: { marginRight: 4 }, children: active ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("path", { d: "M4.5 1v3.5H1M7.5 11V7.5H11M11 4.5H7.5V1M1 7.5h3.5V11", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("path", { d: "M4.2 1H1v3.2M7.8 1H11v3.2M11 7.8V11H7.8M1 7.8V11h3.2", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }) });
 }
+function GearIcon() {
+  return /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("svg", { width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("circle", { cx: "6", cy: "6", r: "1.8", stroke: "currentColor", strokeWidth: "1.2" }),
+    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+      "path",
+      {
+        d: "M6 1v1.6M6 9.4V11M1 6h1.6M9.4 6H11M2.5 2.5l1.1 1.1M8.4 8.4l1.1 1.1M9.5 2.5L8.4 3.6M3.6 8.4l-1.1 1.1",
+        stroke: "currentColor",
+        strokeWidth: "1.2",
+        strokeLinecap: "round"
+      }
+    )
+  ] });
+}
 function countByCategory(tasks, knownCategoryIds) {
   const counts = { none: 0 };
   for (const task of tasks) {
@@ -2546,6 +2865,8 @@ function normalizeDetail(detail) {
     task: normalizeTask(detail.task),
     parent: detail.parent ?? null,
     subtasks: Array.isArray(detail.subtasks) ? detail.subtasks : [],
+    // DSH-29：前置依赖清单缺省空数组（旧 host 响应兼容，绝不解引用 undefined）
+    dependsOn: Array.isArray(detail.dependsOn) ? detail.dependsOn : [],
     comments: Array.isArray(detail.comments) ? detail.comments : []
   };
 }
@@ -2553,6 +2874,8 @@ function normalizeTask(t) {
   return {
     ...t,
     parentTaskId: t.parentTaskId ?? null,
+    dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn : [],
+    dependsOnOpen: t.dependsOnOpen ?? 0,
     subtaskTotal: t.subtaskTotal ?? 0,
     subtaskDone: t.subtaskDone ?? 0,
     subtaskOpen: t.subtaskOpen ?? 0
@@ -2568,7 +2891,7 @@ function App({ ctx }) {
   const [chatOpen, setChatOpen] = (0, import_react15.useState)(false);
   const [modalNonce, setModalNonce] = (0, import_react15.useState)(0);
   const [newParent, setNewParent] = (0, import_react15.useState)(null);
-  const [auto, setAuto] = (0, import_react15.useState)({ en: false, ac: 0 });
+  const [auto, setAuto] = (0, import_react15.useState)({ en: false, ac: 0, mc: 1, ok: false });
   const [detId, setDetId] = (0, import_react15.useState)(null);
   const [detD, setDetD] = (0, import_react15.useState)(null);
   const [tk, setTk] = (0, import_react15.useState)(0);
@@ -2580,6 +2903,7 @@ function App({ ctx }) {
   const [folds, setFolds] = (0, import_react15.useState)({});
   const endedSeen = (0, import_react15.useRef)(/* @__PURE__ */ new Set());
   const [chatPrefill, setChatPrefill] = (0, import_react15.useState)(null);
+  const [settingsOpen, setSettingsOpen] = (0, import_react15.useState)(false);
   const [leftW, setLeftW] = (0, import_react15.useState)(() => loadSize(LEFT_WIDTH_KEY, LEFT_WIDTH));
   const [stackW, setStackW] = (0, import_react15.useState)(() => loadSize(RIGHT_WIDTH_KEY, RIGHT_WIDTH));
   const leftWRef = (0, import_react15.useRef)(leftW);
@@ -2668,7 +2992,7 @@ function App({ ctx }) {
   (0, import_react15.useEffect)(function() {
     if (projId === "") return;
     call("taskboard.automation", { projectId: projId }).then((r) => {
-      setAuto({ en: r.enabled === true, ac: r.active || 0 });
+      setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) });
       noteEndedSessions(r.ended);
     }).catch(() => {
     });
@@ -2699,6 +3023,10 @@ function App({ ctx }) {
     function onKey(ev) {
       if (ev.key !== "Escape") return;
       if (ev.isComposing || ev.keyCode === 229) return;
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
       if (fs) {
         setFs(false);
         return;
@@ -2713,7 +3041,7 @@ function App({ ctx }) {
     return function() {
       document.removeEventListener("keydown", onKey);
     };
-  }, [isOpen, fs, detId]);
+  }, [isOpen, fs, detId, settingsOpen]);
   const projects = snap?.projects ?? [];
   const project = projects.find((p) => p.id === projId) ?? null;
   const categories = project !== null && Array.isArray(project.categories) ? project.categories : [];
@@ -2792,7 +3120,14 @@ function App({ ctx }) {
   }
   function toggleAutomation() {
     call("taskboard.automation.set", { projectId: projId, enabled: !auto.en }).then(function(r) {
-      setAuto({ en: r.enabled === true, ac: r.active || 0 });
+      setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) });
+      noteEndedSessions(r.ended);
+      bump();
+    }).catch(reportError);
+  }
+  function setConcurrency(maxConcurrent) {
+    call("taskboard.automation.set", { projectId: projId, enabled: auto.en, maxConcurrent }).then(function(r) {
+      setAuto({ en: r.enabled === true, ac: r.active || 0, mc: clampConcurrency(r.maxConcurrent), ok: hasMaxConcurrent(r.maxConcurrent) });
       noteEndedSessions(r.ended);
       bump();
     }).catch(reportError);
@@ -2818,6 +3153,45 @@ function App({ ctx }) {
     )
   ] }) : null;
   const automationButton = projects.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("button", { className: auto.en ? "tb-btn on" : "tb-btn", onClick: toggleAutomation, children: auto.en ? "\u25CF \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5F00" : "\u25CB \u81EA\u52A8\u6D3E\u5DE5\uFF1A\u5173" }) : null;
+  const concurrencySelector = projects.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
+    "span",
+    {
+      style: { display: "inline-flex", alignItems: "center", gap: 2 },
+      title: "\u81EA\u52A8\u6D3E\u5DE5\u5E76\u53D1 Worker \u6570\uFF08\u9879\u76EE\u7EA7\uFF09\uFF1AN \u4E2A\u4EFB\u52A1\u540C\u4E00\u8F6E\u5E76\u884C\u6D3E\u5DE5",
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { className: "tb-sub", children: "\u5E76\u884C" }),
+        /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+          Sel,
+          {
+            value: String(auto.mc),
+            options: CONCURRENCY_OPTIONS,
+            onChange: (v) => setConcurrency(Number(v)),
+            disabled: !auto.en
+          }
+        )
+      ]
+    }
+  ) : null;
+  const SETTING_ITEMS = [
+    {
+      key: "autoConcurrency",
+      title: "\u81EA\u52A8\u6D3E\u5DE5\u5E76\u53D1",
+      // 说明固定含「项目级，N 个任务同一轮并行派工」；关闭时追加先开启指引（与头部选择器同规则）
+      desc: "\u9879\u76EE\u7EA7\uFF0CN \u4E2A\u4EFB\u52A1\u540C\u4E00\u8F6E\u5E76\u884C\u6D3E\u5DE5" + (auto.en ? "" : "\uFF1B\u81EA\u52A8\u6D3E\u5DE5\u5DF2\u5173\u95ED\uFF0C\u8BF7\u5148\u5728\u5934\u90E8\u5F00\u542F"),
+      render: () => {
+        if (!auto.ok) return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { className: "tb-sub", children: "\u2014" });
+        return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+          Sel,
+          {
+            value: String(auto.mc),
+            options: CONCURRENCY_OPTIONS,
+            onChange: (v) => setConcurrency(Number(v)),
+            disabled: !auto.en
+          }
+        );
+      }
+    }
+  ];
   const board = projects.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { className: "tb-empty", children: "\u5C1A\u672A\u53D1\u73B0 DSH \u5DE5\u4F5C\u533A\u3002" }) : /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { className: "tb-board", children: STATUS_ORDER.map(function(status) {
     const columnTasks = tasks.filter((t) => t.status === status);
     return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
@@ -2900,6 +3274,7 @@ function App({ ctx }) {
       /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("button", { className: "tb-btn", onClick: () => openCreate(), children: "\uFF0B \u4EFB\u52A1" }),
       modeSelector,
       automationButton,
+      concurrencySelector,
       /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { className: "tb-spacer" }),
       /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
         "button",
@@ -2936,7 +3311,33 @@ function App({ ctx }) {
               onClick: () => setChatOpen(true),
               children: "\u52A9\u624B"
             }
-          )
+          ),
+          /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+            "button",
+            {
+              className: settingsOpen ? "tb-left-gear on" : "tb-left-gear",
+              title: "\u9879\u76EE\u8BBE\u7F6E",
+              "aria-label": "\u9879\u76EE\u8BBE\u7F6E",
+              disabled: project === null,
+              onClick: () => setSettingsOpen(!settingsOpen),
+              children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(GearIcon, {})
+            }
+          ),
+          settingsOpen && project !== null && /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("div", { className: "tb-setwrap", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { className: "tb-set-bk", onMouseDown: () => setSettingsOpen(false) }),
+            /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("div", { className: "tb-setpanel", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("strong", { className: "tb-set-h", children: "\u9879\u76EE\u8BBE\u7F6E" }),
+              SETTING_ITEMS.map(function(item) {
+                return /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("div", { className: "tb-set-item", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)("div", { className: "tb-set-row", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("span", { className: "tb-set-t", children: item.title }),
+                    item.render()
+                  ] }),
+                  /* @__PURE__ */ (0, import_jsx_runtime17.jsx)("div", { className: "tb-set-d", children: item.desc })
+                ] }, item.key);
+              })
+            ] })
+          ] })
         ] }),
         chatVisible ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
           ChatPanel,
@@ -2982,6 +3383,7 @@ function App({ ctx }) {
             tasks: projTasks,
             defaultPresetName,
             sessions: ctx.sessions,
+            automation: auto.ok ? { enabled: auto.en, maxConcurrent: auto.mc } : null,
             onClose: () => setDetId(null),
             onChanged: bump,
             onActionError: reportError,

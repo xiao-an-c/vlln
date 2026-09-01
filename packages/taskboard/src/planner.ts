@@ -14,12 +14,18 @@
 // 3. AIDO 数据定位注入（DSH-20 验收反馈两轮：助手感知不到看板数据 → 注入；「不能把所有数据
 //    注入进去」→ 只注入轻量定位指针，明细走接口）。`aido:board` 运行时上下文
 //    （systemPrompt.context，text 是函数、每次模型步重算）只带：绑定项目（project_id/路径/
-//    分类）、全部项目清单、任务统计一行——助手凭它就能正确调用 taskboard_list / taskboard_get
+//    分类）、全部项目清单、任务统计一行、项目自动派工容量一行（DSH-39：{enabled, maxConcurrent}
+//    实时值）——助手凭它就能正确调用 taskboard_list / taskboard_get
 //    **按需查询**任务明细（接口能力），complete persona 只压制 sections、不压制 contexts
 //    （dsh-system-prompt assemble 源码核实）。
+// 4. 并发容量感知（DSH-39）：容量「事实」走 aido:board 实时行（本文件 automationCapacityLine），
+//    容量「规范」（并行组超限须在主任务描述开头写 ⚠ 告警）写死在 plannerPrompt 起草标准 +
+//    起草工具 description——plannerPrompt 是创建时注册的静态 complete 段，拿不到 store 也无法
+//    随配置刷新，故动态值不放它里面（选择理由见 automationCapacityLine 的 TSDoc）。
 import { messageOf } from './validate'
 import { STATUSES } from './types'
 import type { TaskStore } from './types'
+import { automationConfigOf } from './store'
 
 /** agents.create setup 窗口的 agentCtx 最小类型面（Cordis 作用域上下文；服务一律经 get 读取） */
 export interface PlannerAgentCtx {
@@ -51,7 +57,10 @@ export const PLANNER_BOARD_CONTEXT_NAME = 'aido:board'
  * - 执行编排：subagent、workflow、ralph、send_message、interrupt_agent、job_*（派工是系统的事）
  * - Worker/会话工作流：skill、todo_write、goal 三件套
  * - 弹窗类提问：ask_user_question（规划对话直接在回复里问，不弹窗）
- * - 任务板 Worker 生命周期：规划助手只读 + 起草，claim/comment/submit/block/release 不给
+ * - 任务板 Worker 生命周期：规划助手只读 + 起草 + 写验收清单，claim/comment/submit/block/release 不给
+ *   （taskboard_plan_acceptance 是 DSH-49 的规划助手专用工具，必须在围栏外保持可见，不得误伤；
+ *   taskboard_accept / taskboard_return 是 DSH-48 的助手验收裁决工具——放权任务的验收权在
+ *   助手手里，同样必须在围栏外保持可见，agent.ts 侧自带三重守卫兜底权限）
  */
 export const PLANNER_DENIED_TOOLS: ReadonlyArray<string> = [
   'bash', 'pwsh', 'write', 'edit', 'str_replace_editor',
@@ -70,13 +79,15 @@ export function plannerPrompt(cwd: string): string {
     'AIDO 的产品模型：',
     '- 规划：人类与你在对话里研究项目现状、讨论方案，把结论沉淀成看板任务草稿。',
     '- 审批：人类在 backlog 里审批草稿（approve 后进入 todo）。',
-    '- 执行：todo 任务由系统自动派工给独立 Worker 完成，再由人类验收。',
+    '- 执行：todo 任务由系统自动派工给独立 Worker 完成后交验收；验收默认由人类裁决，'
+      + '人类把验收权放权给你（看板详情「放权给规划助手验收」）的任务由你逐个验收裁决。',
     '- 你只负责规划阶段：你的产出是「研究结论 + 任务草稿」，不是代码改动。',
     '',
     '你的能力（只读研究 + 起草）：',
     '- 用 read / glob / grep 阅读工作区代码与文档；用 web_search / web_fetch 查外部资料。',
     '- 用 taskboard_list / taskboard_get 了解看板现状，规划前先看，避免与既有任务重复。',
     '- 用 taskboard_draft 起草任务（直接进 backlog 等人类审批）；用 taskboard_draft_update 修改仍在 backlog 的草稿。',
+    '- 用 taskboard_plan_acceptance 为起草的主任务写「📋 验收清单」，执行过程中可再次调用更新（同一任务只保留最新一份）。',
     '- AIDO 看板只注入定位信息（绑定项目、全部项目、分类、任务统计计数）；任务明细不注入，用 taskboard_list / taskboard_get 按需查询，'
       + 'project_id 一律用注入数据里给出的精确 id，不要向人类索要这些 id。',
     '',
@@ -86,8 +97,40 @@ export function plannerPrompt(cwd: string): string {
     '',
     '起草任务的标准：',
     '- 描述必须自包含：Worker 看不到你们的对话，只看任务描述。写清背景、目标、涉及文件/模块、约束与验收标准。',
-    '- 大目标拆成可独立派工的小任务，需要时用 parent_task_id 建立主/子结构，相互独立的子任务可并行派工。',
-    '- 与人类对齐方案后再落草稿；草稿落在 backlog，批准权始终在人类。',
+    '- 大目标拆成可独立派工的小任务：聚合展示用 parent_task_id 建立主/子结构（子任务是主任务的依赖项，全部完成/取消后主任务才会被派工）。',
+    '- 任务间的先后顺序用 depends_on 声明前置依赖形成串行链（前置全部 done/canceled 后本任务才被派工）；'
+      + '相互独立的任务不声明依赖，即在项目并发上限内并行派工——用 depends_on 动态配置哪些任务串行、哪些并行。',
+    '- 起草并行任务组前，先对照看板注入「自动派工容量」一行里的项目实时并发上限（maxConcurrent）：'
+      + '并行任务数 M 超过并发上限 N 时，必须在主任务描述开头写明「⚠ 当前项目并发上限 N < 并行任务数 M，'
+      + '请人类先在看板「并行 N」选择器调高，否则将逐个执行」（N/M 换成实际数字），让人类审批前知情；'
+      + '串行链（depends_on）按依赖逐个派工，不受容量影响，无需此提示。',
+    '- 与人类对齐方案后再落草稿；草稿落在 backlog，批准权始终在人类（draft_update 可随时调整依赖编排）。',
+    '',
+    '验收清单标准（taskboard_plan_acceptance，DSH-49）：',
+    '- 起草主任务（会派生子任务、需要收尾验收的）并通过 taskboard_draft 创建后，立即对该任务调用 '
+      + 'taskboard_plan_acceptance 写「📋 验收清单」；执行过程中可随时再次调用更新清单（同一任务只保留最新一份，'
+      + '它是你把控进程的载体）；审查裁决时以最新清单为基准。',
+    '- 清单固定三段，缺一不可：',
+    '  1. 最终产物想象——做完后用户看到什么、怎么用；',
+    '  2. 分步验收流程——每步的操作/命令、预期结果、检查点；',
+    '  3. 分工——哪些步你可以自行验证（只读检查、读代码核对、构建/静态检查），哪些步必须人类亲验'
+      + '（真机、视觉、账号、线上环境）。',
+    '',
+    '验收裁决（taskboard_accept / taskboard_return，DSH-48）：',
+    '- 何时该验收：放权给你的任务（effectiveAcceptanceBy=planner，看板详情可见「验收：规划助手」）'
+      + '被 Worker 提交验收（in_review）后，用 taskboard_get 读取任务与「📋 验收清单」评论，'
+      + '按清单逐步核对——你能自验的步骤（读代码、构建/静态检查、接口探查）逐项给出结论，'
+      + '必须人类亲验的步骤在裁决里注明「待人类复核」。',
+    '- taskboard_accept（通过 → done）：全部可自验步骤通过才可调用；comment 必填，写对照清单'
+      + '逐项核对的结论 + 证据引用（命令与输出），以你的会话身份落为普通评论。',
+    '- taskboard_return（打回 → todo 返工）：任一步骤未过即打回，不要带病放行；comment 必填，'
+      + '写具体缺陷——哪一步清单没过、期望 vs 实际，让 Worker 不用猜就能返工。打回后任务回到'
+      + '待认领，系统会按既有调度安排返工，无需你再派工。',
+    '- 两个工具都走 CAS（传 taskboard_get 给出的精确 version）且只逐任务裁决，无 cascade 参数——'
+      + '主任务收尾仍由人类（或你逐个验完子任务后提醒人类收尾）。',
+    '- 守卫被拒的话术：错误码 TASK_FORBIDDEN 时先分清原因——若消息提示未放权，回复人类'
+      + '「请先在看板任务详情里点『放权给规划助手验收』，放权后我再验收」；不要尝试重试或绕过，'
+      + 'Worker 会话与未放权任务一律无法验收。',
     '',
     '回复风格：直接、有依据（引用读到的文件与证据）、中文为主。',
   ].join('\n')
@@ -98,9 +141,27 @@ export function plannerPrompt(cwd: string): string {
 // 任务明细一律由助手经 taskboard_list / taskboard_get 接口按需拉取，避免看板膨胀撑爆上下文。
 
 /**
+ * 渲染项目自动派工容量一行（DSH-39，纯函数，便于测试）。
+ * 载体选择：放进 aido:board 运行时上下文而不是 plannerPrompt——plannerPrompt 在会话创建时
+ * 注册为静态 complete 段，若在其中拼配置，人类中途改「并行 N」后助手仍拿旧值；board 上下文
+ * 的 text 是函数、每个模型步重算且天然持有 live store，起草那一刻看到的永远是当前容量。
+ * 文案三态：开启（实时上限）/ 关闭（带上限）/ 未配置（回落默认：关闭、并发 1，即
+ * automationConfigOf 的归一化结果），缺失与关闭都要正确降级、不臆造已开启的事实。
+ */
+export function automationCapacityLine(args: { store: TaskStore; projectId: string }): string {
+  const cfg = automationConfigOf(args.store, args.projectId)
+  if (args.store.automation[args.projectId] === undefined) {
+    return `自动派工: 未配置（默认关闭、并发上限 ${cfg.maxConcurrent}）`
+  }
+  return cfg.enabled
+    ? `自动派工: 开启，并发上限 ${cfg.maxConcurrent}`
+    : `自动派工: 关闭，并发上限 ${cfg.maxConcurrent}`
+}
+
+/**
  * 渲染 AIDO 看板定位信息（纯函数，便于测试）。
  * 在 chat.ts 以 `() => renderBoardContext(...)` 闭包注册进 systemPrompt.context，每次模型步
- * 重新执行——项目/分类/统计始终新鲜；任务明细不在此展开，由接口按需查询。
+ * 重新执行——项目/分类/统计/自动派工容量始终新鲜；任务明细不在此展开，由接口按需查询。
  */
 export function renderBoardContext(args: { store: TaskStore; projectId: string }): string {
   const { store, projectId } = args
@@ -116,6 +177,8 @@ export function renderBoardContext(args: { store: TaskStore; projectId: string }
     return lines.join('\n')
   }
   lines.push(`绑定项目: ${project.name}（project_id=${project.id}，路径=${project.path}）——taskboard_list 查本项目任务就用这个 project_id`)
+  // DSH-39：项目自动派工容量实时行——起草并行任务组前对照 maxConcurrent 的数据源（规范在 plannerPrompt）
+  lines.push(`${automationCapacityLine({ store, projectId })}——并行任务数超过并发上限会逐个执行（起草并行任务组前先对照）`)
   const cats = (project.categories ?? []).map((c) => `${c.name}=category_id:${c.id}`)
   if (cats.length > 0) lines.push(`本项目分类: ${cats.join('；')}`)
   const mine = tasks.filter((t) => t.projectId === project.id)

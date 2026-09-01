@@ -6,7 +6,21 @@
  *       草稿记录（DSH-19：评论按任务、新建按项目/子任务上下文，关闭不丢、成功即清）/
  *       AIDO 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）/
  *       左右布局（DSH-25 返工：左栏=分类/助手二选一面板切换 + 拖拽调宽记忆、右栏=详情流内列；
- *       DSH-22 的 z 轴层叠特例已删）。
+ *       DSH-22 的 z 轴层叠特例已删）/
+ *       一键批准容量提示（DSH-40：级联批准待认领数超并发上限时 toast 追加提醒；容量足够或
+ *       automation 缺字段时静默跳过、批准照常）/
+ *       批量操作按钮（DSH-42：cancel/reopen/accept 有可随迁后代时升级「一键<动词>（含 N 个子任务）」
+ *       文案并携带 cascade:true、toast 含中文动作名与跳过明细；无可迁移后代保持原文案原调用）/
+ *       项目设置入口（DSH-44：「分类 | 助手」行右侧齿轮 + 清单驱动设置面板，首项自动派工并发
+ *       与头部选择器同源同步；Esc 只关面板、点外关闭、缺字段降级「—」）/
+ *       验收权可见化（DSH-50：详情徽标「验收：人类 / 规划助手 / 规划助手（继承自 DSH-XX）」三组合、
+ *       放权/收回按钮调 taskboard.task.acceptance 携 CAS version、成功 toast「已放权/已收回」且详情
+ *       刷新含新版本、TASK_STALE_VERSION 顶栏就地报错、in_review+放权的待助手验收提示行与人类验收
+ *       按钮并存、卡片「🤝 助手验收」轻角标与 in_review 角标按验收人分流（放权卡片「待规划助手验收」、
+ *       未放权保持「等待人工验收」，DSH-46 聚合核对修正）、旧 host 缺放权字段按 human 防御降级不崩溃）/
+ *       整链行为证据（DSH-43：并发 1 下一键批准含 2 个并行子任务——批准照常携带 cascade:true、
+ *       toast 含「当前并发上限 1」容量告警与「并行 1」调高指引；host 侧批准与调度链路见
+ *       memtest.host.cjs 的 DSH-43 段）。
  * 全程进程内完成，不需要真实浏览器。
  *
  * 测试依赖（react / react-dom / jsdom）刻意不入仓库主依赖（官方 bundle 包从简）：
@@ -124,6 +138,135 @@ const tasks = [
     categoryId: null, presetId: null, sessionId: 'sess-legacy', parentTaskId: null,
     subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
   },
+  {
+    // DSH-29：显式前置依赖（dependsOn [task-2 未完成, task-8 已取消] → 进度 1/2，未解除 1）
+    id: 'task-9', identifier: 'DSH-9', projectId: 'ws-1', title: '带前置依赖的任务', description: '',
+    status: 'backlog', priority: 'high', labels: [], version: 1, claimedBy: null,
+    reviewResult: '', createdAt: '2026-08-28T03:30:00.000Z', updatedAt: '2026-08-28T03:30:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+    dependsOn: ['task-2', 'task-8'], dependsOnOpen: 1,
+  },
+  // DSH-30：一键批准 fixture——主任务 DSH-C0（backlog）带 2 个 backlog 子任务（DSH-C1/C2）
+  // + 1 个 todo 子任务（DSH-C3，级联时由 host 跳过并列 skipped）。编号刻意避开既有断言的
+  // 子串检索（DSH-1~9 / DSH-D0 / MINE-1），不干扰 .tb-card find/includes 类既有断言。
+  {
+    id: 'task-c0', identifier: 'DSH-C0', projectId: 'ws-1', title: '带草稿子任务的主任务', description: '',
+    status: 'backlog', priority: 'high', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T02:00:00.000Z', updatedAt: '2026-08-28T02:00:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 3, subtaskDone: 0, subtaskOpen: 3,
+  },
+  {
+    id: 'task-c1', identifier: 'DSH-C1', projectId: 'ws-1', title: '草稿子任务一', description: '',
+    status: 'backlog', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T02:01:00.000Z', updatedAt: '2026-08-28T02:01:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-c0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-c2', identifier: 'DSH-C2', projectId: 'ws-1', title: '草稿子任务二', description: '',
+    status: 'backlog', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T02:02:00.000Z', updatedAt: '2026-08-28T02:02:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-c0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-c3', identifier: 'DSH-C3', projectId: 'ws-1', title: '已批准的子任务', description: '',
+    status: 'todo', priority: 'medium', labels: [], version: 2, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T02:03:00.000Z', updatedAt: '2026-08-28T02:03:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-c0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  // DSH-42：批量取消/重开/验收 fixture——DSH-R0（canceled）带 2 个 canceled 子任务（DSH-R1/R2，
+  // ∈ reopen.from）+ 1 个 todo 子任务（DSH-R3，不在 reopen.from 内）；DSH-A0（in_review）带 1 个
+  // in_review 子任务（DSH-A1，∈ accept.from）+ 1 个 todo 子任务（DSH-A2，不在 accept.from 内）。
+  // 编号避开既有断言的子串检索（DSH-1~9 / DSH-C* / DSH-D* / MINE-1）；R 族不进 done 列，
+  // 不改变完成列折叠计数（已折叠 8 个任务）等既有断言。
+  {
+    id: 'task-r0', identifier: 'DSH-R0', projectId: 'ws-1', title: '已取消的主任务', description: '',
+    status: 'canceled', priority: 'medium', labels: [], version: 4, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:40:00.000Z', updatedAt: '2026-08-28T01:50:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 3, subtaskDone: 2, subtaskOpen: 1,
+  },
+  {
+    id: 'task-r1', identifier: 'DSH-R1', projectId: 'ws-1', title: '已取消的子任务一', description: '',
+    status: 'canceled', priority: 'low', labels: [], version: 3, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:41:00.000Z', updatedAt: '2026-08-28T01:45:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-r0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-r2', identifier: 'DSH-R2', projectId: 'ws-1', title: '已取消的子任务二', description: '',
+    status: 'canceled', priority: 'low', labels: [], version: 3, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:42:00.000Z', updatedAt: '2026-08-28T01:46:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-r0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-r3', identifier: 'DSH-R3', projectId: 'ws-1', title: '待认领的子任务', description: '',
+    status: 'todo', priority: 'low', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:43:00.000Z', updatedAt: '2026-08-28T01:43:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-r0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-a0', identifier: 'DSH-A0', projectId: 'ws-1', title: '待验收的主任务', description: '',
+    status: 'in_review', priority: 'high', labels: [], version: 6, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:30:00.000Z', updatedAt: '2026-08-28T01:35:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 2, subtaskDone: 0, subtaskOpen: 2,
+  },
+  {
+    id: 'task-a1', identifier: 'DSH-A1', projectId: 'ws-1', title: '待验收的子任务', description: '',
+    status: 'in_review', priority: 'medium', labels: [], version: 5, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:31:00.000Z', updatedAt: '2026-08-28T01:33:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-a0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-a2', identifier: 'DSH-A2', projectId: 'ws-1', title: '待认领的验收外子任务', description: '',
+    status: 'todo', priority: 'medium', labels: [], version: 2, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:32:00.000Z', updatedAt: '2026-08-28T01:32:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-a0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  // DSH-50：验收权 fixture——DSH-P0（根，显式放权 planner，无继承来源）/ DSH-P1（子，继承放权，
+  // inheritedFrom 指向主任务 DSH-P0）/ DSH-P2（根，无放权字段 = 默认人类验收，放权/收回全链路用）
+  // / DSH-P3（根，in_review + 显式放权，待助手验收提示行用）。编号避开既有断言的子串检索
+  // （DSH-1~9 / DSH-C* / DSH-R* / DSH-A* / DSH-D* / MINE-1）；不进 done 列，不改变完成列折叠计数。
+  {
+    id: 'task-p0', identifier: 'DSH-P0', projectId: 'ws-1', title: '已放权的主任务', description: '',
+    status: 'backlog', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:20:00.000Z', updatedAt: '2026-08-28T01:20:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 1, subtaskDone: 0, subtaskOpen: 1,
+    effectiveAcceptanceBy: 'planner', inheritedFrom: null,
+  },
+  {
+    id: 'task-p1', identifier: 'DSH-P1', projectId: 'ws-1', title: '继承放权的子任务', description: '',
+    status: 'backlog', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:21:00.000Z', updatedAt: '2026-08-28T01:21:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: 'task-p0',
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+    effectiveAcceptanceBy: 'planner', inheritedFrom: { id: 'task-p0', identifier: 'DSH-P0' },
+  },
+  {
+    id: 'task-p2', identifier: 'DSH-P2', projectId: 'ws-1', title: '未放权的普通任务', description: '',
+    status: 'todo', priority: 'medium', labels: [], version: 1, claimedBy: null, reviewResult: '',
+    createdAt: '2026-08-28T01:22:00.000Z', updatedAt: '2026-08-28T01:22:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+  },
+  {
+    id: 'task-p3', identifier: 'DSH-P3', projectId: 'ws-1', title: '放权待验收的任务', description: '',
+    status: 'in_review', priority: 'high', labels: [], version: 7, claimedBy: null, reviewResult: '已完成',
+    createdAt: '2026-08-28T01:23:00.000Z', updatedAt: '2026-08-28T01:24:00.000Z',
+    categoryId: null, presetId: null, sessionId: null, parentTaskId: null,
+    subtaskTotal: 0, subtaskDone: 0, subtaskOpen: 0,
+    effectiveAcceptanceBy: 'planner', inheritedFrom: null,
+  },
   ...doneTasks,
 ]
 const snapshotData = {
@@ -156,6 +299,39 @@ const chatState = {
     { seq: 10, kind: 'turn', phase: 'end' },
   ],
 }
+// DSH-28：自动化配置（有状态 mock——set 真实改写状态，读回校验选择器回显与禁用联动）
+// DSH-40：omitMaxConcurrent=true 模拟旧 host 响应缺 maxConcurrent 字段（配置不可用 → 容量提示静默跳过）
+const automationState = { enabled: true, maxConcurrent: 2, omitMaxConcurrent: false }
+/** automation 响应视图：并入 active/ended 等额外字段；omitMaxConcurrent 时剥掉 maxConcurrent 字段 */
+function automationView(extra) {
+  const view = { ...automationState, ...extra }
+  if (automationState.omitMaxConcurrent) delete view.maxConcurrent
+  delete view.omitMaxConcurrent
+  return view
+}
+// DSH-45：规划助手模型配置（有状态 mock——setmodel 真实改写状态，读回校验选择器回显）
+// mode：ok=正常目录 / failures=单 provider 失败（groups 空 + failures 非空）/ nollm=llm 缺失（全空）
+const chatModelState = {
+  mode: 'ok',
+  effective: null,
+  custom: false,
+  hostSelection: { provider: 'host-p', model: 'host-m' },
+  groups: [
+    { id: 'prov-a', name: 'Provider A', models: [
+      { id: 'model-efforts', name: 'Efforts 模型', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }], defaultEffort: 'max' } },
+      { id: 'model-plain', name: 'Plain 模型' },
+    ] },
+    { id: 'prov-b', name: 'Provider B', models: [{ id: 'model-b', name: 'B 模型' }] },
+  ],
+}
+/** chat.models 响应视图：按 mode 投影目录三形态，effective/custom 恒回 */
+function chatModelsView() {
+  if (chatModelState.mode === 'nollm') return { groups: [], failures: [], effective: chatModelState.effective, custom: chatModelState.custom }
+  if (chatModelState.mode === 'failures') {
+    return { groups: [], failures: [{ id: 'prov-x', name: 'Provider X', message: 'catalog boom' }], effective: chatModelState.effective, custom: chatModelState.custom }
+  }
+  return { groups: chatModelState.groups, failures: [], effective: chatModelState.effective, custom: chatModelState.custom }
+}
 function rpcHandle(body) {
   rpcCalls.push({ method: body.method, args: body.args })
   switch (body.method) {
@@ -163,7 +339,7 @@ function rpcHandle(body) {
     case 'taskboard.presets': return { ok: true, data: { presets: [
       { id: 'standard', name: '标准', description: '' }, { id: 'code', name: 'Code PTC', description: '' },
     ], defaultId: 'standard' } }
-    case 'taskboard.automation': return { ok: true, data: { enabled: true, active: 1, ended: ['sess-gone'] } }
+    case 'taskboard.automation': return { ok: true, data: automationView({ active: 1, ended: ['sess-gone'] }) }
     case 'taskboard.task': {
       const t = tasks.find((x) => x.id === body.args.taskId) || tasks[0]
       // DSH-14 回归口：DSH-D0 返回旧版 host 形状（无 parent/subtasks/sessionRunning 字段），
@@ -176,18 +352,54 @@ function rpcHandle(body) {
       const taskView = (x) => ({ id: x.id, identifier: x.identifier, title: x.title, status: x.status })
       const parent = t.parentTaskId ? tasks.find((x) => x.id === t.parentTaskId) || null : null
       const subtasks = tasks.filter((x) => x.parentTaskId === t.id)
-      return { ok: true, data: { task: t, parent: parent !== null ? taskView(parent) : null, subtasks: subtasks.map(taskView), comments: [
+      // DSH-29：dependsOn 前置清单视图（未完成排前，与 host taskDetail 同序）
+      const rank = (x) => (x.status === 'done' || x.status === 'canceled' ? 1 : 0)
+      const dependsOn = (Array.isArray(t.dependsOn) ? t.dependsOn : [])
+        .map((id) => tasks.find((x) => x.id === id))
+        .filter((x) => x !== undefined)
+        .sort((a, b) => rank(a) - rank(b))
+      return { ok: true, data: { task: t, parent: parent !== null ? taskView(parent) : null, subtasks: subtasks.map(taskView), dependsOn: dependsOn.map(taskView), comments: [
         { author: 'human:web-client', body: '请尽快处理', system: false, at: '2026-08-28T09:00:00.000Z' },
       ], sessionRunning: t.sessionId === 'sess-1' } }
     }
-    case 'taskboard.task.transition': return { ok: true, data: { task: tasks[0] } }
+    case 'taskboard.task.transition': {
+      // DSH-30：级联批准响应——cascade=随迁后代明细、skipped=非草稿跳过明细；
+      // 无 cascade 参数时保持旧形状（与现状调用完全一致）
+      if (body.args.cascade === true) {
+        return { ok: true, data: { task: tasks[0], cascade: [
+          { id: 'task-c1', identifier: 'DSH-C1', title: '草稿子任务一', from: 'backlog', to: 'todo' },
+          { id: 'task-c2', identifier: 'DSH-C2', title: '草稿子任务二', from: 'backlog', to: 'todo' },
+        ], skipped: [
+          { id: 'task-c3', identifier: 'DSH-C3', title: '已批准的子任务', status: 'todo' },
+        ] } }
+      }
+      return { ok: true, data: { task: tasks[0] } }
+    }
     case 'taskboard.task.comment': return { ok: true, data: { task: tasks[0] } }
     case 'taskboard.task.update': return { ok: true, data: { task: tasks[0] } }
+    // DSH-50：验收权放权/收回（有状态 mock——CAS version 校验 + 真实落到 fixture），
+    // 供「成功后详情刷新（含 version）/ 徽标与按钮切换 / stale 报错」断言
+    case 'taskboard.task.acceptance': {
+      const t = tasks.find((x) => x.id === body.args.taskId)
+      if (t === undefined) return { ok: false, code: 'TASK_NOT_FOUND', message: 'task not found' }
+      if (t.version !== body.args.version) {
+        return { ok: false, code: 'TASK_STALE_VERSION', message: `${t.identifier} 已被其他人修改（版本过期），请刷新后重试` }
+      }
+      t.effectiveAcceptanceBy = body.args.acceptanceBy === 'planner' ? 'planner' : 'human'
+      t.inheritedFrom = null
+      t.version += 1
+      return { ok: true, data: { task: t } }
+    }
     case 'taskboard.task.create': return { ok: true, data: { task: tasks[0], categories: [] } }
     case 'taskboard.category.create': return { ok: true, data: { categories: [], created: { id: 'c', name: 'n' } } }
     case 'taskboard.category.rename': return { ok: true, data: { categories: [] } }
     case 'taskboard.category.delete': return { ok: true, data: { categories: [], unassigned: 0 } }
-    case 'taskboard.automation.set': return { ok: true, data: { enabled: body.args.enabled === true, active: 0, ended: [] } }
+    case 'taskboard.automation.set': {
+      automationState.enabled = body.args.enabled === true
+      // DSH-28：maxConcurrent 缺省沿用现值（开关切换不带并发，配置不丢）
+      if (body.args.maxConcurrent !== undefined) automationState.maxConcurrent = body.args.maxConcurrent
+      return { ok: true, data: automationView({ active: 0, ended: [] }) }
+    }
     case 'taskboard.project.preset': return { ok: true, data: { projectId: body.args.projectId, presetId: body.args.presetId } }
     // DSH-20：AIDO 对话面板（ChatPanel）——会话列表（按项目多会话）
     case 'chat.status': {
@@ -220,6 +432,22 @@ function rpcHandle(body) {
       return { ok: true, data: { ok: true, sessionId: body.args.sessionId ?? 'sess-1' } }
     }
     case 'chat.cancel': return { ok: true, data: { ok: true } }
+    // DSH-45：模型目录 + 项目级模型选择（setmodel 真实改写状态——含 effort 保留/清除语义）
+    case 'chat.models': return { ok: true, data: chatModelsView() }
+    case 'chat.setmodel': {
+      const a = body.args
+      if (a.provider === undefined && a.model === undefined) {
+        // 清除自定义：恢复「跟随主机」（模拟 Host 当前选择）
+        chatModelState.custom = false
+        chatModelState.effective = { ...chatModelState.hostSelection }
+      } else {
+        // 保存：整体替换（不带 effort = 无档位，旧 effort 不保留——官方清除语义）
+        chatModelState.custom = true
+        chatModelState.effective = { provider: a.provider, model: a.model }
+        if (a.reasoningEffort !== undefined) chatModelState.effective.reasoningEffort = a.reasoningEffort
+      }
+      return { ok: true, data: { effective: { ...chatModelState.effective }, custom: chatModelState.custom } }
+    }
     // DSH-15：会话查看层
     case 'taskboard.session.view': {
       const info = {
@@ -698,6 +926,8 @@ async function remountAll() {
     all('.tb-linkrow').some((row) => row.textContent.includes('↗ 主任务') && row.textContent.includes('无（顶层任务）'))
     && text('.tb-linkrow').includes('↳ 子任务（0）'))
   check('旧形状详情响应：依赖进度缺省按 0 处理，无告警横幅不崩溃', document.querySelector('.tb-depwarn') === null)
+  check('DSH-29 旧形状详情响应：前置依赖区降级为空清单（0）且不崩溃', all('.tb-linkrow').some((row) => row.textContent.includes('↤ 前置依赖（0）'))
+    && document.querySelector('.tb-depwarn') === null)
   pressEscape()
   await waitFor(() => document.querySelector('.tb-detail') === null, 'legacy-shape drawer closed')
   check('旧形状详情响应：Esc 正常关闭抽屉', document.querySelector('.tb-detail') === null && document.querySelector('.tb-panel') !== null)
@@ -1016,6 +1246,591 @@ async function remountAll() {
   storageProto.setItem = realSetItem
   storageProto.removeItem = realRemoveItem
   check('DSH-24 抛错期间写入静默丢弃：存储保持上一次成功值', localStorage.getItem('tb:proj:last') === 'ws-1')
+
+  // ---- DSH-28：自动派工并发选择器（「并行 N」，1-8；关闭自动派工时禁用）----
+  // 先切回第一个工作区，让 projectId 断言确定（DSH-24 抛错用例结束时停在 ws-2）
+  await pickProject('dsh')
+  await waitFor(() => all('.tb-card').some((el) => el.textContent.includes('DSH-1')), 'back on dsh for dsh28')
+  const concSpan = () => [...document.querySelectorAll('.tb-head span')].find((s) => s.querySelector('.tb-sub')?.textContent === '并行')
+  const concTrigger = () => concSpan()?.querySelector('.tb-dd-t')
+  await waitFor(() => concTrigger()?.textContent.trim() === '2', 'concurrency selector shows host value')
+  check('DSH-28 并发选择器：渲染在开关旁并回显 host 配置（并行 2）', concTrigger() !== null && concTrigger().textContent.trim() === '2')
+  check('DSH-28 并发选择器：自动派工开启时可用', concTrigger().disabled === false)
+  click(concTrigger())
+  await waitFor(() => concSpan().querySelectorAll('.tb-dd-o').length === 8, 'concurrency options open')
+  check('DSH-28 并发选择器：选项 1-8 共 8 个', [...concSpan().querySelectorAll('.tb-dd-o')].map((o) => o.textContent).join(',') === '1,2,3,4,5,6,7,8')
+  click([...concSpan().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === '5'))
+  await waitFor(() => rpc('taskboard.automation.set').some((c) => c.args.maxConcurrent === 5), 'set maxConcurrent rpc')
+  const setCall5 = rpc('taskboard.automation.set').find((c) => c.args.maxConcurrent === 5)
+  check('DSH-28 改并发即调 automation.set（projectId + enabled + 新 maxConcurrent）',
+    setCall5.args.projectId === 'ws-1' && setCall5.args.enabled === true && setCall5.args.maxConcurrent === 5)
+  await waitFor(() => concTrigger().textContent.trim() === '5', 'selector echoes 5')
+  check('DSH-28 改并发后选择器回显新值（并行 5）', concTrigger().textContent.trim() === '5')
+  // 关闭自动派工 → 选择器禁用；重新开启 → 恢复且并发配置保持（开关切换不带 maxConcurrent）
+  click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+  await waitFor(() => concTrigger().disabled === true, 'selector disabled when automation off')
+  check('DSH-28 关闭自动派工：并发选择器禁用', concTrigger().disabled === true)
+  click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+  await waitFor(() => concTrigger().disabled === false, 'selector re-enabled')
+  check('DSH-28 重新开启自动派工：选择器恢复可用且并发配置保持 5',
+    concTrigger().disabled === false && concTrigger().textContent.trim() === '5')
+
+  // ---- DSH-44：「分类 | 助手」行右侧设置入口 + 可扩展设置面板（首项：自动派工并发）----
+  {
+    const gearBtn = () => document.querySelector('.tb-left-tabs .tb-left-gear')
+    const setPanel = () => document.querySelector('.tb-setpanel')
+    const setSelTrigger = () => setPanel()?.querySelector('.tb-dd-t') ?? null
+    // 入口：切换行 = 分类 tab + 助手 tab + 齿轮按钮（有项目时渲染，margin-left:auto 推最右）
+    check('DSH-44 齿轮按钮：渲染在「分类 | 助手」行右侧（两枚 tab 之后）', (() => {
+      const kids = [...document.querySelectorAll('.tb-left-tabs > *')]
+      return kids.length === 3 && kids[0].textContent === '分类' && kids[1].textContent === '助手'
+        && kids[2].classList.contains('tb-left-gear') && gearBtn() !== null
+    })())
+    check('DSH-44 齿轮按钮样式：margin-left:auto 推到最右（规则落地）',
+      styleText.includes('.tb-left-gear{margin-left:auto;'))
+    // 打开面板：清单驱动渲染（标题/说明/控件）+ 当前值回显（承接 DSH-28 段的并发 5）
+    click(gearBtn())
+    await waitFor(() => setPanel() !== null, 'settings panel open')
+    check('DSH-44 设置面板：点齿轮打开且含「项目设置」标题', setPanel() !== null && text('.tb-setpanel').includes('项目设置'))
+    check('DSH-44 设置面板：含「自动派工并发」项与说明「项目级，N 个任务同一轮并行派工」',
+      text('.tb-setpanel').includes('自动派工并发') && text('.tb-setpanel').includes('项目级，N 个任务同一轮并行派工'))
+    check('DSH-44 设置面板：当前值回显 5（与头部「并行」选择器一致，同源）',
+      setSelTrigger()?.textContent.trim() === '5' && concTrigger().textContent.trim() === '5')
+    // 面板改并发 → automation.set（enabled 现值 + 新 maxConcurrent）；头部选择器同步回显
+    click(setSelTrigger())
+    await waitFor(() => setPanel().querySelectorAll('.tb-dd-o').length === 8, 'panel sel options open')
+    click([...setPanel().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === '7'))
+    await waitFor(() => rpc('taskboard.automation.set').some((c) => c.args.maxConcurrent === 7), 'panel set rpc mc=7')
+    const panelSet7 = rpc('taskboard.automation.set').find((c) => c.args.maxConcurrent === 7)
+    check('DSH-44 面板改并发：automation.set 参数含 enabled 现值 + 新 maxConcurrent（7）',
+      panelSet7.args.projectId === 'ws-1' && panelSet7.args.enabled === true && panelSet7.args.maxConcurrent === 7)
+    await waitFor(() => concTrigger().textContent.trim() === '7', 'head selector synced to 7')
+    check('DSH-44 改并发后：头部「并行 N」选择器同步回显 7（同一 auto 状态源）', concTrigger().textContent.trim() === '7')
+    check('DSH-44 改并发后：面板回显同步为 7', setSelTrigger().textContent.trim() === '7')
+    // 自动派工关闭 → 面板控件禁用 + 提示先开启（与头部选择器同规则）
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => setSelTrigger().disabled === true, 'panel sel disabled when auto off')
+    check('DSH-44 自动派工关闭：面板并发控件禁用', setSelTrigger().disabled === true)
+    check('DSH-44 自动派工关闭：面板提示先开启', text('.tb-setpanel').includes('自动派工已关闭，请先在头部开启'))
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => setSelTrigger().disabled === false, 'panel sel re-enabled')
+    check('DSH-44 重新开启自动派工：面板控件恢复且并发配置保持 7',
+      setSelTrigger().disabled === false && setSelTrigger().textContent.trim() === '7')
+    // 点弹层外区域关闭：看板浮层保持
+    document.querySelector('.tb-set-bk').dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }))
+    await waitFor(() => setPanel() === null, 'settings closed by outside mousedown')
+    check('DSH-44 点弹层外：设置面板关闭且看板浮层保持', setPanel() === null && document.querySelector('.tb-panel') !== null)
+    // Esc 只关设置面板（看板保留）；再按 Esc 走既有分层（关板）
+    click(gearBtn())
+    await waitFor(() => setPanel() !== null, 'settings reopened for esc')
+    pressEscape()
+    await waitFor(() => setPanel() === null, 'settings closed by esc')
+    check('DSH-44 Esc：只关设置面板，看板浮层与其余层级保持', setPanel() === null && document.querySelector('.tb-panel') !== null)
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-panel') === null, 'board closed by next esc')
+    check('DSH-44 Esc 再按：走既有分层关闭看板（设置层已让位）', document.querySelector('.tb-panel') === null)
+    click(document.querySelector('.tb-entry-btn'))
+    await waitFor(() => document.querySelector('.tb-panel'), 'board reopen after dsh44 esc')
+    // 旧 host 响应缺 maxConcurrent：面板降级显示「—」且控件不渲染，不崩溃
+    click(gearBtn())
+    await waitFor(() => setPanel() !== null, 'settings reopened for legacy host')
+    automationState.omitMaxConcurrent = true
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => setSelTrigger() === null, 'panel degraded with missing mc')
+    check('DSH-44 缺字段：面板降级显示「—」且控件不渲染（不崩溃）',
+      setSelTrigger() === null && text('.tb-setpanel').includes('—') && document.querySelector('.tb-panel') !== null)
+    automationState.omitMaxConcurrent = false
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => setSelTrigger() !== null && setSelTrigger().disabled === false, 'panel restored after omit off')
+    check('DSH-44 恢复字段：面板控件回来且回显并发配置 7', setSelTrigger() !== null && setSelTrigger().textContent.trim() === '7')
+    click(gearBtn())
+    await waitFor(() => setPanel() === null, 'settings closed (cleanup)')
+  }
+
+  // ---- DSH-29：前置依赖可视化（卡片角标 / 详情抽屉前置区 / 增删 RPC 参数 / 双向导航 / 旧数据容错）----
+  {
+    // 卡片角标：task-9 dependsOn [task-2（todo 未解除）, task-8（canceled 已解除）] → 进度 1/2 + ⛔×1
+    const card9 = all('.tb-card').find((el) => el.textContent.includes('DSH-9'))
+    check('DSH-29 卡片角标：前置任务显示 ↤ 前置 1/2 进度', card9 !== undefined && card9.textContent.includes('↤ 前置 1/2'))
+    check('DSH-29 卡片角标：未解除前置显示 ⛔ 前置未完成×1', card9 !== undefined && card9.textContent.includes('⛔ 前置未完成×1'))
+    check('DSH-29 卡片角标：无前置的任务不显示前置角标', all('.tb-card').every((el) => !(el.textContent.includes('DSH-2 · v1') && el.textContent.includes('↤ 前置'))))
+    // 详情抽屉：前置依赖行（进度 + 未完成排前 + 状态标记 + 告警横幅）
+    click(card9)
+    await waitFor(() => text('.tb-dh').includes('DSH-9 · 版本'), 'DSH-9 drawer')
+    check('DSH-29 详情：前置依赖行显示完成进度（1/2）', all('.tb-linkrow').some((row) => row.textContent.includes('↤ 前置依赖（1/2）')))
+    check('DSH-29 详情：前置清单未完成排前（DSH-2 前、已取消 DSH-8 沉底）且带状态标记', (() => {
+      const rows = all('.tb-linkrow.sub').filter((row) => row.querySelector('.tb-depdel') !== null)
+      return rows.length === 2 && rows[0].textContent.includes('DSH-2') && rows[0].textContent.includes('待认领')
+        && rows[1].textContent.includes('DSH-8') && rows[1].textContent.includes('已取消')
+    })())
+    check('DSH-29 详情：前置未完成显示串行约束告警横幅', (() => {
+      const warn = all('.tb-depwarn').find((w) => w.textContent.includes('前置依赖是串行约束'))
+      return warn !== undefined && warn.textContent.includes('DSH-2') && warn.textContent.includes('认领 / 提交验收')
+    })())
+    // 双向导航：点前置任务跳转到该任务抽屉
+    click(all('.tb-linkrow.sub .tb-link').find((b) => b.textContent.includes('DSH-2 · 实现导出功能')))
+    await waitFor(() => text('.tb-dh').includes('DSH-2 · 版本'), 'drawer switched to DSH-2 via dep link')
+    check('DSH-29 双向导航：点前置任务跳转到该任务抽屉', text('.tb-dh').includes('DSH-2 · 版本'))
+    // 回到 DSH-9：就地新增前置 → taskboard.task.update 携带整表 dependsOn
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-9')))
+    await waitFor(() => text('.tb-dh').includes('DSH-9 · 版本'), 'back to DSH-9 drawer')
+    const updCount0 = rpc('taskboard.task.update').length
+    click(all('.tb-linkrow .tb-dd-t').find((b) => b.textContent === '选择前置任务…'))
+    await waitFor(() => all('.tb-linkrow .tb-dd-o').length > 1, 'dep selector open')
+    click(all('.tb-linkrow .tb-dd-o').find((o) => o.textContent.includes('DSH-3 性能优化')))
+    await waitFor(() => rpc('taskboard.task.update').length > updCount0, 'dep add rpc')
+    const addCall = rpc('taskboard.task.update')[rpc('taskboard.task.update').length - 1]
+    check('DSH-29 新增前置 RPC：taskboard.task.update 携带整表 dependsOn（追加 DSH-3）',
+      addCall.args.taskId === 'task-9' && JSON.stringify(addCall.args.dependsOn) === JSON.stringify(['task-2', 'task-8', 'task-3']))
+    // 就地移除已取消的前置 DSH-8 → dependsOn 过滤（传空数组 = 清空，由 host 归一 null）
+    const updCount1 = rpc('taskboard.task.update').length
+    const depRow8 = all('.tb-linkrow.sub').find((row) => row.textContent.includes('DSH-8') && row.querySelector('.tb-depdel') !== null)
+    click(depRow8.querySelector('.tb-depdel'))
+    await waitFor(() => rpc('taskboard.task.update').length > updCount1, 'dep remove rpc')
+    const rmCall = rpc('taskboard.task.update')[rpc('taskboard.task.update').length - 1]
+    check('DSH-29 移除前置 RPC：dependsOn 过滤掉 DSH-8', rmCall.args.taskId === 'task-9' && JSON.stringify(rmCall.args.dependsOn) === JSON.stringify(['task-2']))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-9 drawer closed')
+  }
+
+  // ---- DSH-30：主任务一键批准（级联迁移 backlog 后代 → 待认领：按钮文案 / cascade 参数 / skipped toast）----
+  {
+    // 主任务 DSH-C0：backlog，2 个 backlog 子任务（DSH-C1/C2）+ 1 个 todo 子任务（DSH-C3）
+    const cardC0 = all('.tb-card').find((el) => el.textContent.includes('DSH-C0'))
+    click(cardC0)
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer')
+    const cascadeBtn = () => all('.tb-act button').find((b) => b.textContent.includes('一键批准'))
+    await waitFor(() => cascadeBtn() !== undefined, 'cascade approve button')
+    check('DSH-30 按钮：backlog 主任务有 backlog 后代时文案含子任务数（一键批准 → 待认领（含 2 个子任务））',
+      cascadeBtn().textContent === '一键批准 → 待认领（含 2 个子任务）')
+    check('DSH-30 按钮：N 只数 backlog 后代（todo 子任务 DSH-C3 不计入）', !cascadeBtn().textContent.includes('3 个子任务'))
+    // 清掉历史 toast 再点击，断言不会吃到旧节点
+    all('.tb-toast').forEach((el) => el.remove())
+    click(cascadeBtn())
+    await waitFor(() => rpc('taskboard.task.transition').some((c) => c.args.cascade === true), 'cascade transition rpc')
+    const cascCall = rpc('taskboard.task.transition').find((c) => c.args.cascade === true)
+    check('DSH-30 调用：approve 携带 cascade:true（CAS 版本 + taskId 正确）',
+      cascCall.args.action === 'approve' && cascCall.args.taskId === 'task-c0' && typeof cascCall.args.version === 'number')
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'skipped toast')
+    const toastText = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-30 toast：skipped 非空列出跳过任务（已批准 3 个，跳过 1 个（非草稿状态）：DSH-C3）',
+      toastText.includes('已批准 3 个') && toastText.includes('跳过 1 个') && toastText.includes('非草稿状态') && toastText.includes('DSH-C3'))
+    // 无后代主任务（DSH-7）：按钮与调用同现状（原「批准 → 待认领」，不带 cascade 键）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-7')))
+    await waitFor(() => text('.tb-dh').includes('DSH-7 · 版本'), 'DSH-7 drawer')
+    const plainBtn = all('.tb-act button').find((b) => b.textContent === '批准 → 待认领')
+    check('DSH-30 按钮：无后代 backlog 任务保持原「批准 → 待认领」', plainBtn !== undefined)
+    const plainCount0 = rpc('taskboard.task.transition').length
+    click(plainBtn)
+    await waitFor(() => rpc('taskboard.task.transition').length > plainCount0, 'plain approve rpc')
+    const plainCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-30 调用：无后代任务的 approve 不携带 cascade 键（args 与现状完全一致）',
+      plainCall.args.taskId === 'task-7' && plainCall.args.action === 'approve' && !('cascade' in plainCall.args))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-7 drawer closed')
+  }
+
+  // ---- DSH-40：一键批准容量提示（级联批准的待认领数 > maxConcurrent 时 toast 追加并发上限提醒）----
+  {
+    // 前置：DSH-28 段把并发上限改到了 5，先经头部选择器（真实 automation.set 流程）调回 2，
+    // 使 DSH-C0 级联批准的待认领数 3（主任务 1 + backlog 后代 2）> 2 = 容量不足
+    click(concTrigger())
+    await waitFor(() => concSpan().querySelectorAll('.tb-dd-o').length === 8, 'dsh40 options open (to 2)')
+    click([...concSpan().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === '2'))
+    await waitFor(() => concTrigger().textContent.trim() === '2', 'dsh40 mc=2 echoed')
+    check('DSH-40 前置：并发上限经选择器调回 2（待认领数 3 将超容量）', concTrigger().textContent.trim() === '2')
+    // 容量不足：一键批准 → toast 在既有 skipped 文案后追加「当前并发上限 2 …「并行 2」调高」
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-C0')))
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer (dsh40 low capacity)')
+    all('.tb-toast').forEach((el) => el.remove())
+    click(all('.tb-act button').find((b) => b.textContent.includes('一键批准')))
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'dsh40 capacity toast')
+    const capToast = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-40 容量不足：toast 含「并发上限」提示与数值（当前并发上限 2，逐个派发）',
+      capToast.includes('当前并发上限 2') && capToast.includes('并行任务将逐个派发'))
+    check('DSH-40 容量不足：提示含看板头部「并行 2」调高指引', capToast.includes('「并行 2」调高'))
+    check('DSH-40 容量不足：既有 skipped 文案保留（追加而非替换）',
+      capToast.includes('已批准 3 个') && capToast.includes('跳过 1 个') && capToast.includes('DSH-C3'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-C0 drawer closed (dsh40 low capacity)')
+    // 容量足够：上限调到 8 → 待认领数 3 ≤ 8 → toast 文案不变（无并发上限提示）
+    click(concTrigger())
+    await waitFor(() => concSpan().querySelectorAll('.tb-dd-o').length === 8, 'dsh40 options open (to 8)')
+    click([...concSpan().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === '8'))
+    await waitFor(() => concTrigger().textContent.trim() === '8', 'dsh40 mc=8 echoed')
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-C0')))
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer (dsh40 enough capacity)')
+    all('.tb-toast').forEach((el) => el.remove())
+    click(all('.tb-act button').find((b) => b.textContent.includes('一键批准')))
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'dsh40 enough-capacity toast')
+    const okToast = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-40 容量足够：toast 无并发上限提示（文案与现状一致）', !okToast.includes('并发上限'))
+    check('DSH-40 容量足够：既有 skipped 文案照常', okToast.includes('已批准 3 个') && okToast.includes('跳过 1 个'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-C0 drawer closed (dsh40 enough capacity)')
+    // automation 缺字段：模拟旧 host 响应缺 maxConcurrent → 配置不可用 → 不提示且批准照常
+    automationState.omitMaxConcurrent = true
+    // 开关往返强制按 set 响应刷新 automation 状态（响应同样缺字段 → 配置不可用），上限按 1 兜底显示
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => concTrigger().disabled === true, 'dsh40 missing mc: automation off')
+    click(all('.tb-head button').find((b) => b.textContent.includes('自动派工')))
+    await waitFor(() => concTrigger().disabled === false, 'dsh40 missing mc: automation on')
+    check('DSH-40 缺字段：maxConcurrent 缺省按 1 兜底显示，但配置视为不可用', concTrigger().textContent.trim() === '1')
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-C0')))
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer (dsh40 missing mc)')
+    all('.tb-toast').forEach((el) => el.remove())
+    const missCount0 = rpc('taskboard.task.transition').length
+    click(all('.tb-act button').find((b) => b.textContent.includes('一键批准')))
+    await waitFor(() => rpc('taskboard.task.transition').length > missCount0, 'dsh40 missing mc approve rpc')
+    const missCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-40 缺字段：批准照常携带 cascade:true（动作不受影响）',
+      missCall.args.action === 'approve' && missCall.args.taskId === 'task-c0' && missCall.args.cascade === true)
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'dsh40 missing mc toast')
+    const missToast = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-40 缺字段：toast 不含并发上限提示（静默跳过）', !missToast.includes('并发上限'))
+    check('DSH-40 缺字段：既有 skipped 文案照常', missToast.includes('已批准 3 个') && missToast.includes('DSH-C3'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-C0 drawer closed (dsh40 missing mc)')
+    automationState.omitMaxConcurrent = false
+  }
+
+  // ---- DSH-42：批量操作按钮（一键取消/重开/验收——批量文案 / cascade 调用 / 动作名 toast / 现状兜底）----
+  {
+    // 一键取消：DSH-C0 的后代 C1(backlog)/C2(backlog)/C3(todo) 全部 ∈ cancel.from → 计数 3
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-C0 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer (dsh42)')
+    const cancelBtn = () => all('.tb-act button').find((b) => b.textContent.includes('一键取消'))
+    await waitFor(() => cancelBtn() !== undefined, 'batch cancel button')
+    check('DSH-42 按钮：cancel 有 3 个可取消后代时文案含计数（一键取消（含 3 个子任务））',
+      cancelBtn().textContent === '一键取消（含 3 个子任务）')
+    check('DSH-42 按钮：approve 批量文案不回归（一键批准 → 待认领（含 2 个子任务））',
+      all('.tb-act button').find((b) => b.textContent.includes('一键批准'))?.textContent === '一键批准 → 待认领（含 2 个子任务）')
+    all('.tb-toast').forEach((el) => el.remove())
+    const transCountC = rpc('taskboard.task.transition').length
+    click(cancelBtn())
+    await waitFor(() => rpc('taskboard.task.transition').length > transCountC, 'batch cancel rpc')
+    const cancelCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-42 调用：cancel 携带 cascade:true（CAS 版本 + taskId 正确）',
+      cancelCall.args.action === 'cancel' && cancelCall.args.taskId === 'task-c0' && cancelCall.args.cascade === true)
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'batch cancel toast')
+    const cancelToast = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-42 toast：skipped 文案含动作名（已取消 3 个）与跳过明细（状态不符：DSH-C3）',
+      cancelToast.includes('已取消 3 个') && cancelToast.includes('跳过 1 个')
+      && cancelToast.includes('状态不符') && cancelToast.includes('DSH-C3'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-C0 drawer closed (dsh42)')
+
+    // 一键重开：DSH-R0（canceled）的后代 R1/R2（canceled）∈ reopen.from → 计数 2（todo 子任务 R3 不计入）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-R0 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-R0 · 版本'), 'DSH-R0 drawer (dsh42)')
+    const reopenBtn = () => all('.tb-act button').find((b) => b.textContent.includes('一键重开'))
+    await waitFor(() => reopenBtn() !== undefined, 'batch reopen button')
+    check('DSH-42 按钮：reopen 有 2 个可重开后代时文案含计数（一键重开（含 2 个子任务））',
+      reopenBtn().textContent === '一键重开（含 2 个子任务）')
+    all('.tb-toast').forEach((el) => el.remove())
+    const transCountR = rpc('taskboard.task.transition').length
+    click(reopenBtn())
+    await waitFor(() => rpc('taskboard.task.transition').length > transCountR, 'batch reopen rpc')
+    const reopenCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-42 调用：reopen 携带 cascade:true（taskId 正确）',
+      reopenCall.args.action === 'reopen' && reopenCall.args.taskId === 'task-r0' && reopenCall.args.cascade === true)
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'batch reopen toast')
+    check('DSH-42 toast：reopen 文案含动作名（已重开）', all('.tb-toast').some((el) => el.textContent.includes('已重开')))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-R0 drawer closed (dsh42)')
+
+    // 一键验收：DSH-A0（in_review）的后代 A1（in_review）∈ accept.from → 计数 1（todo 子任务 A2 不计入）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-A0 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-A0 · 版本'), 'DSH-A0 drawer (dsh42)')
+    const acceptBtn = () => all('.tb-act button').find((b) => b.textContent.includes('一键验收'))
+    await waitFor(() => acceptBtn() !== undefined, 'batch accept button')
+    check('DSH-42 按钮：accept 有可验收后代时文案含计数（一键验收（含 1 个子任务））',
+      acceptBtn().textContent === '一键验收（含 1 个子任务）')
+    all('.tb-toast').forEach((el) => el.remove())
+    const transCountA = rpc('taskboard.task.transition').length
+    click(acceptBtn())
+    await waitFor(() => rpc('taskboard.task.transition').length > transCountA, 'batch accept rpc')
+    const acceptCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-42 调用：accept 携带 cascade:true（taskId 正确）',
+      acceptCall.args.action === 'accept' && acceptCall.args.taskId === 'task-a0' && acceptCall.args.cascade === true)
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'batch accept toast')
+    check('DSH-42 toast：accept 文案含动作名（已验收）', all('.tb-toast').some((el) => el.textContent.includes('已验收')))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-A0 drawer closed (dsh42)')
+
+    // 无可迁移后代：DSH-7（backlog 无后代）的 cancel 按钮与调用同现状（原「取消任务」，无 cascade 键）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-7 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-7 · 版本'), 'DSH-7 drawer (dsh42)')
+    const plainCancel = all('.tb-act button').find((b) => b.textContent === '取消任务')
+    check('DSH-42 按钮：无可迁移后代的 cancel 保持原「取消任务」文案', plainCancel !== undefined)
+    const transCountP = rpc('taskboard.task.transition').length
+    click(plainCancel)
+    await waitFor(() => rpc('taskboard.task.transition').length > transCountP, 'plain cancel rpc')
+    const plainCancelCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-42 调用：无可迁移后代的 cancel 不携带 cascade 键（args 与现状一致）',
+      plainCancelCall.args.action === 'cancel' && plainCancelCall.args.taskId === 'task-7'
+      && !('cascade' in plainCancelCall.args))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-7 drawer closed (dsh42)')
+  }
+
+  // ---- DSH-43：整链行为证据（client 环节）——maxConcurrent=1 + 主任务一键批准含 2 个并行子任务：
+  // 批准照常成功（cascade:true，容量不足绝不阻塞批准），toast 含容量告警（当前并发上限 1 /
+  // 并行任务将逐个派发 /「并行 1」调高）。host 侧的批准级联与容量 1 调度行为由 memtest.host.cjs
+  // 的 DSH-43 段断言（真实 domain + 真实调度器），两半拼出全链路证据。----
+  {
+    // 经头部选择器真实流程把并发上限调到 1（DSH-40 段结束时为 8）
+    click(concTrigger())
+    await waitFor(() => concSpan().querySelectorAll('.tb-dd-o').length === 8, 'dsh43 options open (to 1)')
+    click([...concSpan().querySelectorAll('.tb-dd-o')].find((o) => o.textContent === '1'))
+    await waitFor(() => concTrigger().textContent.trim() === '1', 'dsh43 mc=1 echoed')
+    check('DSH-43 前置：并发上限经头部选择器调到 1（待认领数 3 将超容量）', concTrigger().textContent.trim() === '1')
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-C0 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-C0 · 版本'), 'DSH-C0 drawer (dsh43)')
+    const chainApprove = () => all('.tb-act button').find((b) => b.textContent.includes('一键批准'))
+    await waitFor(() => chainApprove() !== undefined, 'dsh43 batch approve button')
+    all('.tb-toast').forEach((el) => el.remove())
+    const chainCount0 = rpc('taskboard.task.transition').length
+    click(chainApprove())
+    await waitFor(() => rpc('taskboard.task.transition').length > chainCount0, 'dsh43 approve rpc')
+    const chainCall = rpc('taskboard.task.transition')[rpc('taskboard.task.transition').length - 1]
+    check('DSH-43 批准成功：一键批准照常携带 cascade:true（容量不足不阻塞批准）',
+      chainCall.args.action === 'approve' && chainCall.args.taskId === 'task-c0' && chainCall.args.cascade === true)
+    await waitFor(() => document.querySelector('.tb-toast') !== null, 'dsh43 capacity toast')
+    const chainToast = all('.tb-toast').map((el) => el.textContent).join('|')
+    check('DSH-43 容量告警：toast 含「当前并发上限 1」与「并行任务将逐个派发」提醒',
+      chainToast.includes('当前并发上限 1') && chainToast.includes('并行任务将逐个派发'))
+    check('DSH-43 容量告警：toast 含「并行 1」调高指引且既有批准文案保留（追加而非替换）',
+      chainToast.includes('「并行 1」调高') && chainToast.includes('已批准 3 个'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-C0 drawer closed (dsh43)')
+  }
+
+  // ---- DSH-50：验收权可见化（徽标三组合 / 放权收回全链路 / 待助手验收提示 / 卡片轻角标 / 旧 host 防御）----
+  {
+    // 卡片轻角标（无需开抽屉）：放权任务卡片出现「🤝 助手验收」，未放权任务不出现
+    const cardP0 = all('.tb-card').find((el) => el.textContent.includes('DSH-P0 · v'))
+    const card1 = all('.tb-card').find((el) => el.textContent.includes('DSH-1 · v'))
+    check('DSH-50 卡片：放权任务（DSH-P0）卡片含「🤝 助手验收」角标',
+      cardP0 !== undefined && cardP0.textContent.includes('🤝 助手验收'))
+    check('DSH-50 卡片：未放权任务（DSH-1）卡片无助手角标',
+      card1 !== undefined && !card1.textContent.includes('助手验收'))
+    // DSH-46 聚合核对修正：in_review 角标按验收人分流——放权卡片「待规划助手验收」（与抽屉提示行
+    // 同文案、不再与「🤝 助手验收」自相矛盾），未放权 in_review 卡片保持「等待人工验收」
+    const cardP3 = all('.tb-card').find((el) => el.textContent.includes('DSH-P3 · v'))
+    const cardA0 = all('.tb-card').find((el) => el.textContent.includes('DSH-A0 · v'))
+    check('DSH-50 卡片：in_review 放权任务（DSH-P3）角标「待规划助手验收」且无「等待人工验收」',
+      cardP3 !== undefined && cardP3.textContent.includes('待规划助手验收')
+      && !cardP3.textContent.includes('等待人工验收'))
+    check('DSH-50 卡片：in_review 未放权任务（DSH-A0）角标保持「等待人工验收」',
+      cardA0 !== undefined && cardA0.textContent.includes('等待人工验收')
+      && !cardA0.textContent.includes('待规划助手验收'))
+
+    // 徽标组合 a（防御降级）：DSH-1 无 effectiveAcceptanceBy/inheritedFrom 字段（旧 host 响应形状）
+    // → 按 human 降级显示「验收：人类」，抽屉照常渲染不崩溃
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-1 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-1 · 版本'), 'DSH-1 drawer (dsh50)')
+    check('DSH-50 防御：旧 host 响应缺放权字段不崩溃，徽标降级「验收：人类」', text('.tb-dh').includes('验收：人类'))
+    check('DSH-50 防御：缺字段抽屉照常渲染（未放权态显示「放权给规划助手验收」按钮）',
+      all('.tb-act button').some((b) => b.textContent === '放权给规划助手验收'))
+    check('DSH-50 防御：缺字段无「继承自」文案与助手提示行',
+      !text('.tb-dh').includes('继承自') && document.querySelector('.tb-acchint') === null)
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-1 drawer closed (dsh50)')
+
+    // 徽标组合 b（显式放权）：planner + inheritedFrom=null →「验收：规划助手」（不标「继承自」）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-P0 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P0 · 版本'), 'DSH-P0 drawer (dsh50)')
+    check('DSH-50 徽标：显式放权显示「验收：规划助手」', text('.tb-dh').includes('验收：规划助手'))
+    check('DSH-50 徽标：无继承来源时不标「继承自」', !text('.tb-dh').includes('继承自'))
+    check('DSH-50 按钮：放权任务显示「收回验收权」', all('.tb-act button').some((b) => b.textContent === '收回验收权'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-P0 drawer closed (dsh50)')
+
+    // 徽标组合 c（继承放权）：planner + inheritedFrom 指向主任务 →「验收：规划助手（继承自 DSH-P0）」
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-P1 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P1 · 版本'), 'DSH-P1 drawer (dsh50)')
+    check('DSH-50 徽标：继承放权显示「验收：规划助手（继承自 DSH-P0）」',
+      text('.tb-dh').includes('验收：规划助手（继承自 DSH-P0）'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-P1 drawer closed (dsh50)')
+
+    // 放权/收回全链路：DSH-P2（todo 根任务，无放权字段 = 默认人类验收，v1）
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-P2 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P2 · 版本'), 'DSH-P2 drawer (dsh50)')
+    const grantBtn = () => all('.tb-act button').find((b) => b.textContent === '放权给规划助手验收')
+    const revokeBtn = () => all('.tb-act button').find((b) => b.textContent === '收回验收权')
+    check('DSH-50 按钮：未放权任务显示「放权给规划助手验收」', grantBtn() !== undefined)
+    // CAS 过期演练：直接把 fixture 推到 v6（模拟他处已修改），客户端仍持 v1 调用 → TASK_STALE_VERSION
+    tasks.find((x) => x.id === 'task-p2').version = 6
+    all('.tb-toast').forEach((el) => el.remove())
+    const accCount0 = rpc('taskboard.task.acceptance').length
+    click(grantBtn())
+    await waitFor(() => rpc('taskboard.task.acceptance').length > accCount0, 'dsh50 stale rpc')
+    const staleCall = rpc('taskboard.task.acceptance')[rpc('taskboard.task.acceptance').length - 1]
+    check('DSH-50 调用：放权携带 taskId/acceptanceBy/version（planner + 客户端当前版本 1）',
+      staleCall.args.taskId === 'task-p2' && staleCall.args.acceptanceBy === 'planner' && staleCall.args.version === 1)
+    await waitFor(() => text('.tb-err').includes('版本过期'), 'dsh50 stale error shown')
+    check('DSH-50 CAS：TASK_STALE_VERSION 走既有顶栏错误就地显示（.tb-err 含「版本过期」）',
+      text('.tb-err').includes('版本过期'))
+    // 错误路径同样触发 bump 重取详情：抽屉版本跟随 fixture 到 v6，按钮保持放权态
+    await waitFor(() => text('.tb-dh').includes('DSH-P2 · 版本 v6'), 'dsh50 drawer refreshed to v6')
+    check('DSH-50 CAS：报错后详情随 bump 刷新（版本 v6），未放权态不被破坏',
+      grantBtn() !== undefined && text('.tb-dh').includes('验收：人类'))
+
+    // 用刷新后的版本放权成功 → toast「已放权」+ 详情刷新（v7、徽标转规划助手、按钮转收回）
+    all('.tb-toast').forEach((el) => el.remove())
+    const accCount1 = rpc('taskboard.task.acceptance').length
+    click(grantBtn())
+    await waitFor(() => rpc('taskboard.task.acceptance').length > accCount1, 'dsh50 grant rpc')
+    const grantCall = rpc('taskboard.task.acceptance')[rpc('taskboard.task.acceptance').length - 1]
+    check('DSH-50 调用：重试放权携带刷新后的 version 6（CAS 命中）',
+      grantCall.args.taskId === 'task-p2' && grantCall.args.acceptanceBy === 'planner' && grantCall.args.version === 6)
+    await waitFor(() => all('.tb-toast').some((el) => el.textContent.includes('已放权')), 'dsh50 grant toast')
+    check('DSH-50 toast：放权成功出现「已放权」', all('.tb-toast').some((el) => el.textContent.includes('已放权')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P2 · 版本 v7'), 'dsh50 drawer refreshed to v7')
+    check('DSH-50 刷新：放权后详情刷新含新版本 v7 且徽标转「验收：规划助手」',
+      text('.tb-dh').includes('DSH-P2 · 版本 v7') && text('.tb-dh').includes('验收：规划助手'))
+    check('DSH-50 按钮：放权后按钮转「收回验收权」', revokeBtn() !== undefined)
+
+    // 收回 → toast「已收回」+ 详情刷新（徽标回「验收：人类」、按钮转回放权）
+    all('.tb-toast').forEach((el) => el.remove())
+    const accCount2 = rpc('taskboard.task.acceptance').length
+    click(revokeBtn())
+    await waitFor(() => rpc('taskboard.task.acceptance').length > accCount2, 'dsh50 revoke rpc')
+    const revokeCall = rpc('taskboard.task.acceptance')[rpc('taskboard.task.acceptance').length - 1]
+    check('DSH-50 调用：收回携带 acceptanceBy=human 与最新 version 7',
+      revokeCall.args.taskId === 'task-p2' && revokeCall.args.acceptanceBy === 'human' && revokeCall.args.version === 7)
+    await waitFor(() => all('.tb-toast').some((el) => el.textContent.includes('已收回')), 'dsh50 revoke toast')
+    check('DSH-50 toast：收回成功出现「已收回」', all('.tb-toast').some((el) => el.textContent.includes('已收回')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P2 · 版本 v8'), 'dsh50 drawer refreshed to v8')
+    check('DSH-50 刷新：收回后徽标回「验收：人类」、按钮转回「放权给规划助手验收」',
+      text('.tb-dh').includes('验收：人类') && grantBtn() !== undefined)
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-P2 drawer closed (dsh50)')
+
+    // 待助手验收提示：in_review + 放权（DSH-P3）→ 提示行出现，人类验收按钮不隐藏不降级
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-P3 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-P3 · 版本'), 'DSH-P3 drawer (dsh50)')
+    check('DSH-50 提示：in_review 且放权显示「待规划助手验收（你仍可亲自验收）」',
+      text('.tb-acchint') === '待规划助手验收（你仍可亲自验收）')
+    check('DSH-50 提示：人类验收按钮仍在（验收通过 → 已完成 / 退回 → 待认领）',
+      all('.tb-act button').some((b) => b.textContent === '验收通过 → 已完成')
+      && all('.tb-act button').some((b) => b.textContent === '退回 → 待认领'))
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-P3 drawer closed (dsh50)')
+
+    // 对照：in_review + 未放权（DSH-6，旧 host 形状）→ 无提示行
+    click(all('.tb-card').find((el) => el.textContent.includes('DSH-6 · v')))
+    await waitFor(() => text('.tb-dh').includes('DSH-6 · 版本'), 'DSH-6 drawer (dsh50)')
+    check('DSH-50 提示：in_review 未放权不显示助手验收提示行', document.querySelector('.tb-acchint') === null)
+    pressEscape()
+    await waitFor(() => document.querySelector('.tb-detail') === null, 'DSH-6 drawer closed (dsh50)')
+  }
+
+  // ---- DSH-45：规划助手模型配置（模型 + Max 推理等级，项目级；host 数据侧见 memtest.host.cjs 的 DSH-45 段）----
+  {
+    /** 重挂面板（切 tab）触发 chat.models 重拉： scenarios 间切换 mock 状态后用它刷新视图 */
+    async function reopenChat45() {
+      click(leftTab('分类'))
+      await waitFor(() => document.querySelector('.tbcc') === null, 'dsh45 chat closed for remount')
+      click(leftTab('助手'))
+      await waitFor(() => document.querySelector('.tbcc') !== null, 'dsh45 chat reopened')
+    }
+    const modelSel = () => document.querySelector('.tbcc-modelSel')
+    const effortSel = () => document.querySelector('.tbcc-effortSel')
+    const modelRo = () => document.querySelector('.tbcc-modelRo')
+
+    // 0) 重置 mock 状态（先前块/场景可能改写过）
+    chatModelState.mode = 'ok'
+    chatModelState.custom = false
+    chatModelState.effective = null
+    await reopenChat45()
+    await waitFor(() => modelSel() !== null, 'dsh45 model selector rendered')
+
+    // 1) 默认态：跟随主机选中 + optgroup 分组 + 无等级选择器
+    check('DSH-45 头部：模型选择器渲染且首项「跟随主机（默认）」选中', modelSel() !== null
+      && modelSel().value === '' && modelSel().querySelectorAll('option')[0].textContent === '跟随主机（默认）')
+    check('DSH-45 头部：目录按 provider 分组（optgroup × 2，组内模型齐全）',
+      [...modelSel().querySelectorAll('optgroup')].map((g) => g.label).join(',') === 'Provider A,Provider B'
+      && modelSel().querySelectorAll('optgroup')[0].querySelectorAll('option').length === 2)
+    check('DSH-45 头部：跟随主机时无等级选择器（隐藏）', effortSel() === null)
+
+    // 2) 选带档位模型 → setmodel 带 provider/model + 默认档位（defaultEffort）→ 等级选择器出现
+    const smBase = rpc('chat.setmodel').length
+    const effOption = [...modelSel().querySelectorAll('option')].find((o) => o.textContent === 'Efforts 模型')
+    modelSel().value = effOption.value
+    modelSel().dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(() => rpc('chat.setmodel').length === smBase + 1, 'dsh45 setmodel rpc (efforts model)')
+    const smCall = rpc('chat.setmodel')[smBase]
+    check('DSH-45 调用：选带档位模型携带 provider/model + 默认档位 defaultEffort（max）',
+      smCall.args.projectId === 'ws-1' && smCall.args.provider === 'prov-a' && smCall.args.model === 'model-efforts'
+      && smCall.args.reasoningEffort === 'max')
+    await waitFor(() => effortSel() !== null, 'dsh45 effort selector appears')
+    check('DSH-45 头部：带档位模型出现等级选择器且默认回显 defaultEffort',
+      effortSel() !== null && effortSel().value === 'max' && effortSel().querySelectorAll('option').length === 2)
+
+    // 3) 改档位 → setmodel 沿用当前 provider/model 只换 effort
+    const smBase2 = rpc('chat.setmodel').length
+    effortSel().value = 'low'
+    effortSel().dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(() => rpc('chat.setmodel').length === smBase2 + 1, 'dsh45 setmodel rpc (effort change)')
+    const smCall2 = rpc('chat.setmodel')[smBase2]
+    check('DSH-45 调用：改档位沿用当前 provider/model 且携带新 effort（low）',
+      smCall2.args.provider === 'prov-a' && smCall2.args.model === 'model-efforts' && smCall2.args.reasoningEffort === 'low')
+    await waitFor(() => effortSel() !== null && effortSel().value === 'low', 'dsh45 effort value updated')
+
+    // 4) 选无档位模型 → setmodel 不带 reasoningEffort 键（官方清除语义）→ 等级选择器隐藏
+    const plainOption = [...modelSel().querySelectorAll('option')].find((o) => o.textContent === 'Plain 模型')
+    modelSel().value = plainOption.value
+    modelSel().dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(() => effortSel() === null, 'dsh45 effort selector hidden for plain model')
+    const smCall3 = rpc('chat.setmodel')[rpc('chat.setmodel').length - 1]
+    check('DSH-45 调用：选无档位模型不带 reasoningEffort 键（旧 effort 清除）',
+      smCall3.args.provider === 'prov-a' && smCall3.args.model === 'model-plain' && !('reasoningEffort' in smCall3.args))
+
+    // 5) 跟随主机 → 清除调用不传 provider → 恢复默认态
+    const smBase4 = rpc('chat.setmodel').length
+    modelSel().value = ''
+    modelSel().dispatchEvent(new Event('change', { bubbles: true }))
+    await waitFor(() => rpc('chat.setmodel').length === smBase4 + 1, 'dsh45 setmodel rpc (follow host)')
+    const smCall4 = rpc('chat.setmodel')[smBase4]
+    check('DSH-45 调用：跟随主机恢复默认（仅 projectId，不传 provider/model/effort）',
+      smCall4.args.projectId === 'ws-1' && !('provider' in smCall4.args) && !('model' in smCall4.args)
+      && !('reasoningEffort' in smCall4.args))
+    await waitFor(() => modelSel().value === '' && effortSel() === null, 'dsh45 back to default state')
+    check('DSH-45 头部：「跟随主机」项恢复默认态（首项选中、无等级选择器）',
+      modelSel().value === '' && effortSel() === null)
+
+    // 6) 目录外自定义选择：catalog membership 是 advisory，照官方口径回显实际值
+    chatModelState.custom = true
+    chatModelState.effective = { provider: 'out-cat', model: 'ghost-model', reasoningEffort: 'max' }
+    await reopenChat45()
+    await waitFor(() => modelSel() !== null && modelSel().value !== '', 'dsh45 custom echo rendered')
+    check('DSH-45 回显：目录外自定义选择照实回显（合成 option「out-cat / ghost-model」选中）',
+      modelSel() !== null && [...modelSel().querySelectorAll('option')]
+        .some((o) => o.textContent === 'out-cat / ghost-model' && o.selected))
+
+    // 7) 目录不可用（groups 空 + failures 非空）：只读文本回显生效选择 + 失败提示 title，不崩溃
+    chatModelState.mode = 'failures'
+    await reopenChat45()
+    await waitFor(() => modelRo() !== null, 'dsh45 readonly degraded rendered')
+    check('DSH-45 降级：目录不可用时只读回显生效选择 + title 含失败原因',
+      modelRo() !== null && modelRo().textContent.includes('out-cat / ghost-model')
+      && (modelRo().title || '').includes('catalog boom') && modelSel() === null)
+
+    // 8) llm 缺失（groups/failures 全空）：只读降级显示「跟随主机」，不崩溃
+    chatModelState.mode = 'nollm'
+    chatModelState.custom = false
+    chatModelState.effective = null
+    await reopenChat45()
+    await waitFor(() => modelRo() !== null, 'dsh45 readonly rendered for nollm')
+    check('DSH-45 降级：llm 缺失时只读显示「跟随主机」且不崩溃',
+      modelRo() !== null && modelRo().textContent.includes('跟随主机') && modelSel() === null)
+
+    click(leftTab('分类'))
+    await waitFor(() => document.querySelector('.tbcc') === null, 'dsh45 chat closed at end')
+  }
 
   // toast（会话打开）
   // 摘要

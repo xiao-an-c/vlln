@@ -1,6 +1,7 @@
 // @vlln/dsh-plugin-taskboard 浏览器 half：看板卡片与其角标（chips）。
 // chips 同时被任务卡片与详情抽屉头部复用（同结构、同样式 .tb-cp）。
 import { PRIORITY_LABELS } from '../state'
+import { acceptanceViewOf } from '../util'
 import type { PublicTask } from '../types'
 
 export interface Chip {
@@ -19,7 +20,7 @@ export function TaskChips({ chips }: { chips: Chip[] }) {
   )
 }
 
-/** 卡片角标：优先级 + 分类 + 执行模式覆盖 + 任务关联与依赖序（DSH-14）+ 认领态 + 待验收提示（未知分类/模式不显示） */
+/** 卡片角标：优先级 + 分类 + 执行模式覆盖 + 任务关联与依赖序（DSH-14）+ 前置依赖（DSH-29）+ 认领态 + 放权轻提示（DSH-50）+ 待验收提示（未知分类/模式不显示） */
 export function taskCardChips(
   task: PublicTask,
   categoryName?: string,
@@ -37,8 +38,23 @@ export function taskCardChips(
   const open = task.subtaskOpen ?? 0
   if (total > 0) chips.push({ className: 'cat', text: `↳ 子任务 ${done}/${total}` })
   if (open > 0) chips.push({ className: 'bl', text: `⛔ 依赖未完成×${open}` })
+  // DSH-29：显式前置依赖（串行约束，与主/子关系正交）——↤ 前置 进度 + ⛔ 前置未完成 告警
+  // （dependsOn/dependsOnOpen 缺失按空/0 防御旧 host 混合窗口）
+  const depTotal = Array.isArray(task.dependsOn) ? task.dependsOn.length : 0
+  const depOpen = task.dependsOnOpen ?? 0
+  if (depTotal > 0) chips.push({ className: 'cat', text: `↤ 前置 ${Math.max(0, depTotal - depOpen)}/${depTotal}` })
+  if (depOpen > 0) chips.push({ className: 'bl', text: `⛔ 前置未完成×${depOpen}` })
   if (task.claimedBy !== null) chips.push({ text: '已认领' })
-  if (task.status === 'in_review') chips.push({ className: 'ir', text: '等待人工验收' })
+  // DSH-50：放权轻提示——验收权在规划助手手里（显式/继承/默认放权）时卡片直接可见，
+  // 不必点开详情才知道验收归谁；旧 host 缺放权字段按 human 降级即不显示（acceptanceViewOf 归一）
+  const acceptance = acceptanceViewOf(task)
+  if (acceptance.effective === 'planner') chips.push({ className: 'cat', text: '🤝 助手验收' })
+  // DSH-46 聚合核对修正：in_review 角标按有效验收人分流——放权任务此刻待的是规划助手验收
+  // （与详情抽屉提示行「待规划助手验收」同文案），未放权保持「等待人工验收」；
+  // 一张放权卡片不再同时出现「🤝 助手验收」与「等待人工验收」的矛盾组合
+  if (task.status === 'in_review') {
+    chips.push({ className: 'ir', text: acceptance.effective === 'planner' ? '待规划助手验收' : '等待人工验收' })
+  }
   return chips
 }
 

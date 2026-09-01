@@ -30,6 +30,24 @@ export interface FsFace {
   writeText(target: unknown, content: string): Promise<unknown>
 }
 
+/** DSH-45：llm 模型信息的推理档位面（官方 resolveModelInfo().reasoning 同形） */
+export interface LlmReasoningFace {
+  efforts: Array<{ id: string; name: string; description?: string }>
+  defaultEffort?: string
+}
+/**
+ * DSH-45：llm 服务最小类型面（官方模型目录数据源，apiproxy buildModelCatalog 同配方：
+ * listProviders × listModels × resolveModelInfo）。
+ * Cordis 契约：本服务未列入插件 inject，必须经 ctx.get('llm') 读取——属性访问 g.llm
+ * 在真实运行时会抛 "cannot get property without inject"（与 sessions 服务同款）。
+ */
+export interface LlmFace {
+  listProviders(): Array<{ id: string; name: string }> | Promise<Array<{ id: string; name: string }>>
+  listModels(providerId: string): Array<{ id: string; name: string }> | Promise<Array<{ id: string; name: string }>>
+  resolveModelInfo(providerId: string, modelId: string): { reasoning?: LlmReasoningFace | null } | null | undefined
+    | Promise<{ reasoning?: LlmReasoningFace | null } | null | undefined>
+}
+
 export interface HostFace {
   logger?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void }
   webServer: WebServerFace
@@ -112,7 +130,18 @@ export interface Task {
   sessionId?: string | null
   /** 关联主任务 id（DSH-14 子任务能力，Obsidian 式双向链接的存储点）；null/缺省 = 顶层任务 */
   parentTaskId?: string | null
+  /** 显式前置依赖（DSH-29 串行编排）：前置任务全部 done/canceled 后本任务才可被派工/认领；
+   *  存任务 id 数组（支持创建/更新时以 id 或 identifier 引用，落库统一归一为 id 并去重）；
+   *  null/缺省 = 无前置（并行候选）。与 parentTaskId（主/子聚合）正交，环检测覆盖两类边的并集 */
+  dependsOn?: string[] | null
+  /** DSH-47：验收权放权标记（显式设置才落字段）：'human' = 人类验收，'planner' = 放权给规划助手；
+   *  缺省/字段缺失 = 未显式设置（有效验收人三级解析见 domain.effectiveAcceptanceBy：
+   *  本任务显式值 → 最近显式祖先 → 默认根 human/子 planner）。写入口仅人类专属 RPC
+   *  taskboard.task.acceptance，taskUpdate/draft_update 的字段白名单刻意排除本字段 */
+  acceptanceBy?: AcceptanceBy
 }
+/** DSH-47：验收权归属（放权标记的合法值）。'human' = 人类验收；'planner' = 放权给规划助手验收 */
+export type AcceptanceBy = 'human' | 'planner'
 /** 详情/选择器里的关联任务摘要视图（不含内部字段） */
 export interface RelatedTaskView {
   id: string
@@ -126,13 +155,14 @@ export interface Project {
   /** 项目默认执行模式（agent preset id）；缺省 = WORKER_PRESET */
   presetId?: string
 }
-/** 任务评论（system = 系统自动留痕，如状态迁移原因 / block 理由） */
-export interface Comment { id: string; taskId: string; author: string; body: string; system: boolean; at: string }
+/** 任务评论（system = 系统自动留痕，如状态迁移原因 / block 理由）；
+ *  kind = 评论专用标记（host 内部 upsert 识别用，DSH-49；详情视图刻意不透出，client 零感知） */
+export interface Comment { id: string; taskId: string; author: string; body: string; system: boolean; at: string; kind?: string }
 
 /** 落盘 JSON 的内存形态（.dsh/taskboard-dynamic.json） */
 export interface TaskStore {
   projects: Project[]; tasks: Task[]; comments: Comment[]
-  seq: Record<string, number>; automation: Record<string, boolean>
+  seq: Record<string, number>; automation: Record<string, AutomationConfig>
 }
 
 // ---- 领域常量 ----
@@ -143,8 +173,52 @@ export const PRIORITIES: TaskPriority[] = ['low', 'medium', 'high', 'urgent']
 export const PAGE_SIZE = 100
 /** 自动派工扫描周期（index.ts 的调度 interval 使用） */
 export const AUTO_INTERVAL_MS = 10000
-/** 单工作区同时活跃的自动 Worker 上限 */
-export const AUTO_MAX_PER_WORKSPACE = 1
+/** 自动派工默认并发数（DSH-28：项目级 maxConcurrent 的缺省值，= 现状串行行为） */
+export const DEFAULT_AUTO_MAX_PER_WORKSPACE = 1
+/** 自动派工并发上限（DSH-28：maxConcurrent 配置的 clamp 上限，防止一个项目占爆宿主） */
+export const MAX_AUTO_CONCURRENT = 8
+
+// ---- 自动派工配置（DSH-28：并行度成为项目级配置） ----
+
+/** 单个项目的自动派工配置：开关 + 并发 Worker 上限（1-8） */
+export interface AutomationConfig { enabled: boolean; maxConcurrent: number }
+
+/** DSH-49：验收清单评论的专用 kind 标记（upsert 识别依据——同一任务上同类评论只保留最新一份；
+ *  用结构化标记而非标题字符串匹配，标题改动不会误伤识别） */
+export const ACCEPTANCE_CHECKLIST_KIND = 'acceptance-checklist'
+/** DSH-49：验收清单评论的固定展示标题（写在正文首行，按普通 Markdown 评论渲染；识别只认 kind） */
+export const ACCEPTANCE_CHECKLIST_TITLE = '📋 验收清单'
+
+/**
+ * maxConcurrent 合法化：非有限数字（缺失/字符串/NaN）回落默认并发 1；
+ * 有限数字 clamp 到 [1, MAX_AUTO_CONCURRENT]（四舍五入容忍浮点输入）。store 归一化与 RPC 入参共用。
+ */
+export function clampMaxConcurrent(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_AUTO_MAX_PER_WORKSPACE
+  return Math.min(MAX_AUTO_CONCURRENT, Math.max(DEFAULT_AUTO_MAX_PER_WORKSPACE, Math.round(value)))
+}
+
+/**
+ * 把任意历史/外部形态归一化为合法 AutomationConfig（纯函数）：
+ * - 旧版落盘 boolean：enabled = 该值，maxConcurrent = 默认 1（老数据无缝升级）；
+ * - 新版对象：enabled 仅认 true（其余按 false），maxConcurrent 经 clampMaxConcurrent 合法化；
+ * - undefined/null 等其他形态：全默认（关、并发 1）。
+ */
+export function normalizeAutomationConfig(value: unknown): AutomationConfig {
+  const enabled = value === true
+    || (typeof value === 'object' && value !== null && (value as { enabled?: unknown }).enabled === true)
+  const raw = typeof value === 'object' && value !== null ? (value as { maxConcurrent?: unknown }).maxConcurrent : undefined
+  return { enabled, maxConcurrent: clampMaxConcurrent(raw) }
+}
+
+/**
+ * DSH-47：acceptanceBy 归一化（纯函数）——仅认 'human' / 'planner'，其余形态
+ * （缺失/undefined/脏值）返回 undefined = 未显式设置。store hydrate（存量脏值丢弃）
+ * 与写入口校验共用同一口径，保证「非法值视同未设置」在全链路一致。
+ */
+export function normalizeAcceptanceBy(value: unknown): AcceptanceBy | undefined {
+  return value === 'human' || value === 'planner' ? value : undefined
+}
 /** 自动派工 Worker 会话 id / claimedBy 的统一前缀（识别与僵尸认领回收的依据） */
 export const AUTO_CLAIM_PREFIX = 'taskboard-auto-'
 /** AIDO 对话会话 id 前缀（每个项目一个常驻对话会话；与 Worker 会话、人类会话互不混淆） */
@@ -159,6 +233,8 @@ export const CHAT_SAVE_INTERVAL_MS = 1000
 export const CHAT_RECENT_CALLS_CAP = 256
 /** 每项目保留的规划会话数上限（超出时最旧的不再落盘；DSH-20 会话列表） */
 export const CHAT_SESSIONS_MAX_PER_PROJECT = 30
+/** DSH-45：规划助手模型选择入参的字段长度上限（provider/model/reasoningEffort 同限，防超长串写坏落盘） */
+export const CHAT_MODEL_FIELD_MAX = 200
 /** Worker 执行模式兜底 id（agentPresets 中的 standard） */
 export const WORKER_PRESET = 'standard'
 /** 人类专属权威状态迁移表（approve/accept/return/unblock/cancel/reopen；模型工具刻意不提供） */
