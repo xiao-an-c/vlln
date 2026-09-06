@@ -170,7 +170,7 @@ export function createAgentOps({ store, persist, domain, notifySubmittedForRevie
   function agentPlanAcceptance(args: Record<string, unknown>, exec?: Record<string, unknown>) {
     const actor = toolActor(exec)
     if (!actor.startsWith(CHAT_SESSION_PREFIX)) {
-      fail('TASK_FORBIDDEN', 'taskboard_plan_acceptance is restricted to AIDO planning assistant sessions')
+      fail('TASK_FORBIDDEN', 'taskboard_plan_acceptance is restricted to AI工作面板 planning assistant sessions')
     }
     const task = casTask(args)
     // 长度上限与既有评论一致（str 20000）；空/纯空白 checklist 走 str 的 TASK_INVALID_INPUT
@@ -219,7 +219,7 @@ export function createAgentOps({ store, persist, domain, notifySubmittedForRevie
   function agentVerdict(args: Record<string, unknown>, exec: Record<string, unknown> | undefined, verb: 'accept' | 'return') {
     const actor = toolActor(exec)
     if (!actor.startsWith(CHAT_SESSION_PREFIX)) {
-      fail('TASK_FORBIDDEN', 'taskboard_accept / taskboard_return are restricted to AIDO planning assistant sessions')
+      fail('TASK_FORBIDDEN', 'taskboard_accept / taskboard_return are restricted to AI工作面板 planning assistant sessions')
     }
     const task = casTask(args)
     if (domain.effectiveAcceptanceBy(task).effective !== 'planner') {

@@ -1,4 +1,4 @@
-// @vlln/dsh-plugin-taskboard AIDO 规划助手（聊天面板）host half。
+// @vlln/dsh-plugin-taskboard AI工作面板 规划助手（聊天面板）host half。
 // 每个工作区（项目）维护一个「规划会话列表」（DSH-20 验收反馈）：可以新建 AI 助手会话、
 // 切换/查看历史会话。元会话（ChatMeta）归插件所有并落盘；每个元会话背后挂一个真实的
 // Agent 会话（cwd = 项目路径，读项目文件靠它自带的 read/glob/grep 研究工具），同一项目
@@ -10,7 +10,7 @@
 // 规划助手组合（DSH-20 人类反馈：对话定位是辅助规划任务，不是干活；此前直接挂 Worker 预设
 // 导致系统提示是编码 Agent、还触发一堆执行弹窗）：setup 窗口内由 planner.composePlanner
 // 注册 complete 规划师人设（压制预设编码提示）并逐名屏蔽执行类工具（bash/write/edit/派工/
-// 弹窗提问…），再把 AIDO 看板定位信息经 aido:board 运行时上下文实时注入（每个模型步重算，
+// 弹窗提问…），再把 AI工作面板 看板定位信息经 aido:board 运行时上下文实时注入（每个模型步重算，
 // 轻量指针——绑定项目/project_id/分类/统计，明细由 taskboard_list/get 接口按需查询）——
 // 助手只研究（read/glob/grep/web）+ 起草任务（taskboard_draft/_update，落 backlog 等人类审批），
 // 执行交给派工 Worker。
@@ -213,7 +213,7 @@ export function buildReviewTurnMessage(store: TaskStore, task: Task): string {
     result = c
   }
   return [
-    `【AIDO 自动验收回合】任务 ${task.identifier}「${task.title}」的 Worker 已提交验收（in_review）。该任务的有效验收人是规划助手（放权生效），请你完成验收裁决。`,
+    `【AI工作面板 自动验收回合】任务 ${task.identifier}「${task.title}」的 Worker 已提交验收（in_review）。该任务的有效验收人是规划助手（放权生效），请你完成验收裁决。`,
     '',
     '## 任务信息',
     `- 编号: ${task.identifier}`,
@@ -281,7 +281,7 @@ function reasoningView(raw: { reasoning?: unknown } | null | undefined): ChatMod
   return { efforts, ...(typeof defaultEffort === 'string' && defaultEffort !== '' ? { defaultEffort } : {}) }
 }
 
-/** 创建 AIDO 对话管理器 */
+/** 创建 AI工作面板 对话管理器 */
 export function createChatAdvisor(deps: {
   g: HostFace
   log: (m: string) => void
@@ -516,7 +516,7 @@ export function createChatAdvisor(deps: {
       // DSH-45：传每项目稳定 ref（此前是创建时一次性字面量）——setmodel 原地更新 ref.current，
       // 活 Agent 的下一次模型步即用新 provider/model/effort，不重启会话、上下文不丢
       installModelSelection(agentCtx, modelRef)
-      // 规划助手组合：complete 规划师人设 + 执行工具围栏 + AIDO 看板定位注入。
+      // 规划助手组合：complete 规划师人设 + 执行工具围栏 + AI工作面板 看板定位注入。
       // board 闭包每次模型步重算（store 是活数据）；轻量指针 + 明细走 taskboard_list/get 接口。
       composePlanner(agentCtx, {
         cwd, log, logErr,
@@ -595,7 +595,7 @@ export function createChatAdvisor(deps: {
         const titleService = g.sessionTitle
         const session = (handle as { agent?: { session?: unknown } }).agent?.session
         if (titleService?.rename !== undefined && session !== undefined && session !== null) {
-          titleService.rename(session, `AIDO 规划助手 · ${project.name}`)
+          titleService.rename(session, `AI工作面板 规划助手 · ${project.name}`)
         }
       } catch { /* 命名失败不影响会话 */ }
       log(`taskboard: planner chat session ${sessionId === resumeSessionId ? 'resumed' : 'created'} ${sessionId} for project ${project.name} cwd=${cwd} preset=${presetId}`)
@@ -610,7 +610,7 @@ export function createChatAdvisor(deps: {
         if (resumeFailed !== '') {
           push(metaId, { kind: 'notice', text: `原会话上下文无法恢复（${resumeFailed}），已新开会话继续` })
         }
-        push(metaId, { kind: 'notice', text: `AIDO 规划助手已就绪 · 只研究不执行 · 看板数据已实时注入 · 工作目录 ${cwd}` })
+        push(metaId, { kind: 'notice', text: `AI工作面板 规划助手已就绪 · 只研究不执行 · 看板数据已实时注入 · 工作目录 ${cwd}` })
       }
       // DSH-52：把生效会话 id 记回元会话（续聊保持原 id；回落/首建记新 id），随快照落盘
       const meta = metas.get(metaId)
@@ -755,7 +755,7 @@ export function createChatAdvisor(deps: {
       }
     }), 'taskboard: chat session/event feed')
   } else {
-    logErr('taskboard: ctx.on unavailable; AIDO chat will send without streaming feed')
+    logErr('taskboard: ctx.on unavailable; AI工作面板 chat will send without streaming feed')
   }
 
   // ---- DSH-51：自动验收回合投递（submit_review 触发，index.ts 把本方法注回 agentOps） ----

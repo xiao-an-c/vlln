@@ -1,10 +1,10 @@
 /*
- * AIDO taskboard client —— 内存浏览器（jsdom）冒烟测试。
+ * AI工作面板 taskboard client —— 内存浏览器（jsdom）冒烟测试。
  * 用法：node test/memtest.client.cjs
  * 加载真实构建产物 .dsh-plugin/client.js，mock /taskboard-rpc，
  * 断言：入口按钮 / 看板渲染 / 列折叠 / Markdown / 详情抽屉 / CAS RPC / 新建弹窗 / Esc 分层 /
  *       草稿记录（DSH-19：评论按任务、新建按项目/子任务上下文，关闭不丢、成功即清）/
- *       AIDO 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）/
+ *       AI工作面板 对话面板（DSH-20：官方工具标题、toolend 状态、发送回显、关闭重开历史回放）/
  *       左右布局（DSH-25 返工：左栏=分类/助手二选一面板切换 + 拖拽调宽记忆、右栏=详情流内列；
  *       DSH-22 的 z 轴层叠特例已删）/
  *       一键批准容量提示（DSH-40：级联批准待认领数超并发上限时 toast 追加提醒；容量足够或
@@ -277,7 +277,7 @@ const snapshotData = {
   tasks,
   statuses: ['backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done', 'canceled'],
 }
-// DSH-20：AIDO 对话面板的 host feed double（含官方工具标题 / toolend 配对 / 回落工具名）
+// DSH-20：AI工作面板 对话面板的 host feed double（含官方工具标题 / toolend 配对 / 回落工具名）
 const chatState = {
   pollCalls: 0,
   newCalls: 0,
@@ -287,7 +287,7 @@ const chatState = {
     { id: 'sess-0', title: '历史会话', createdAt: '', lastActiveAt: '2026-08-31T00:01:00.000Z', live: false },
   ],
   feed: [
-    { seq: 1, kind: 'notice', text: 'AIDO 规划助手已就绪 · 只研究不执行 · 看板数据已实时注入 · 工作目录 /tmp/dsh' },
+    { seq: 1, kind: 'notice', text: 'AI工作面板 规划助手已就绪 · 只研究不执行 · 看板数据已实时注入 · 工作目录 /tmp/dsh' },
     { seq: 2, kind: 'user', text: '看看这个项目是做什么的' },
     { seq: 3, kind: 'delta', text: '它在' },
     { seq: 4, kind: 'delta', text: '做插件。' },
@@ -401,7 +401,7 @@ function rpcHandle(body) {
       return { ok: true, data: automationView({ active: 0, ended: [] }) }
     }
     case 'taskboard.project.preset': return { ok: true, data: { projectId: body.args.projectId, presetId: body.args.presetId } }
-    // DSH-20：AIDO 对话面板（ChatPanel）——会话列表（按项目多会话）
+    // DSH-20：AI工作面板 对话面板（ChatPanel）——会话列表（按项目多会话）
     case 'chat.status': {
       return { ok: true, data: {
         ready: chatState.sessions.some((s) => s.live),
@@ -570,7 +570,7 @@ async function remountAll() {
 ;(async () => {
   // 入口按钮
   const entry = await waitFor(() => document.querySelector('.tb-entry-btn'), 'entry button')
-  check('入口按钮渲染且文案 AIDO', entry !== null && entry.textContent.includes('AIDO'))
+  check('入口按钮渲染且文案 AI工作面板', entry !== null && entry.textContent.includes('AI工作面板'))
 
   // 打开看板
   click(entry)
@@ -578,7 +578,7 @@ async function remountAll() {
   check('看板浮层打开（.tb-panel portal 到 body）', document.body.querySelector(':scope > .tb-backdrop') !== null)
   await waitFor(() => all('.tb-col').length === 7, '7 columns')
   check('七个状态列齐全', all('.tb-ch-tog, .tb-ch span').some((el) => el.textContent === '待批准'))
-  check('头部标题 AIDO / AI 任务清单', text('.tb-title') === 'AIDO' && text('.tb-sub').includes('AI 任务清单'))
+  check('头部标题 AI工作面板 / AI 任务清单', text('.tb-title') === 'AI工作面板' && text('.tb-sub').includes('AI 任务清单'))
   await waitFor(() => text('.tb-card').includes('DSH-1 · v1'), 'DSH-1 card')
   check('任务卡片渲染（编号 · 版本）', text('.tb-card').includes('DSH-1 · v1'))
   check('卡片角标：分类 #后端 与 ⚡Code PTC', text('.tb-card .tb-cp').includes('#后端') && text('.tb-card .tb-cp').includes('⚡Code PTC'))
@@ -932,7 +932,7 @@ async function remountAll() {
   await waitFor(() => document.querySelector('.tb-detail') === null, 'legacy-shape drawer closed')
   check('旧形状详情响应：Esc 正常关闭抽屉', document.querySelector('.tb-detail') === null && document.querySelector('.tb-panel') !== null)
 
-  // DSH-20：AIDO 对话面板（ChatPanel）——官方工具标题 / toolend 状态 / 发送 / 关闭重开回放
+  // DSH-20：AI工作面板 对话面板（ChatPanel）——官方工具标题 / toolend 状态 / 发送 / 关闭重开回放
   click(leftTab('助手'))
   await waitFor(() => document.querySelector('.tbcc'), 'chat panel open')
   await waitFor(() => text('.tbcc-bubble') === '看看这个项目是做什么的', 'user bubble')

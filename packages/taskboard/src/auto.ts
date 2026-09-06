@@ -89,7 +89,7 @@ const WORKER_NOTES = [
 /** 派工指令（Worker 会话的第一条 user 消息）；links 提供时追加关联上下文（主任务/子任务/前置依赖） */
 export function buildInstruction(task: Task, cwd: string, links?: TaskLinks): string {
   const body = [
-    `你是 AIDO 自动化 Worker，独立完成下面这个任务。工作目录是 ${cwd}，请在该目录内完成所有文件操作。`,
+    `你是 AI工作面板 自动化 Worker，独立完成下面这个任务。工作目录是 ${cwd}，请在该目录内完成所有文件操作。`,
     '',
     `任务编号: ${task.identifier}`,
     `task_id（认领与提交必须用这个 opaque id）: ${task.id}`,
@@ -195,7 +195,7 @@ export interface ModelSelection { provider: string; model: string; reasoningEffo
 
 /**
  * 读取 Host 当前模型选择并归一化（provider/model 必填非空，reasoningEffort 可选）；
- * 无有效选择时返回 undefined。模块级纯函数：调度器与 AIDO 对话会话共用。
+ * 无有效选择时返回 undefined。模块级纯函数：调度器与 AI工作面板 对话会话共用。
  */
 export function readModelSelection(g: HostFace): ModelSelection | undefined {
   const sel = g.agentDefaultModel?.currentSelection() ?? undefined
@@ -214,7 +214,7 @@ interface AgentCtxEvents {
 
 /**
  * 会话内钉住 Host 当前模型选择（装配期记 variables，请求期覆写 provider/model）。
- * 模块级纯函数：调度器与 AIDO 对话会话共用。
+ * 模块级纯函数：调度器与 AI工作面板 对话会话共用。
  */
 export function installModelSelection(agentCtx: AgentCtxEvents, ref: { current: ModelSelection | undefined; assembled?: ModelSelection }): void {
   agentCtx.on('system-prompt/assemble', (...args: never[]) => {

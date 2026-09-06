@@ -87,7 +87,7 @@ export interface HostFace {
   /** 注册可回收副作用：返回值是可选的 disposer（cleanup 在插件停止/更新时执行） */
   effect(fn: () => void | (() => void), label?: string): void
   interval(fn: () => void, ms: number): () => void
-  /** Cordis 事件订阅（ctx.on；AIDO 对话的 session/event 流式回读用）。缺失时聊天只发不收。 */
+  /** Cordis 事件订阅（ctx.on；AI工作面板 对话的 session/event 流式回读用）。缺失时聊天只发不收。 */
   on?(event: string, fn: (...args: never[]) => unknown): () => void
 }
 /** Workspace.attachSession 的最小类型面（resolveByPath 返回值） */
@@ -221,7 +221,7 @@ export function normalizeAcceptanceBy(value: unknown): AcceptanceBy | undefined 
 }
 /** 自动派工 Worker 会话 id / claimedBy 的统一前缀（识别与僵尸认领回收的依据） */
 export const AUTO_CLAIM_PREFIX = 'taskboard-auto-'
-/** AIDO 对话会话 id 前缀（每个项目一个常驻对话会话；与 Worker 会话、人类会话互不混淆） */
+/** AI工作面板 对话会话 id 前缀（每个项目一个常驻对话会话；与 Worker 会话、人类会话互不混淆） */
 export const CHAT_SESSION_PREFIX = 'aido-chat-'
 /** 对话 feed 每项目保留的最大条数（超出裁掉最旧；client 以 since 增量拉取） */
 export const CHAT_FEED_MAX = 800

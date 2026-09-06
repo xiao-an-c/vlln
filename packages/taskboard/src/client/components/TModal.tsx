@@ -35,7 +35,7 @@ export function TModal(props: {
   followName: string
   /** DSH-19：新建草稿的作用域键前缀（App 按「项目 + 主任务上下文」生成；标题/描述各拼 /title /desc） */
   draftKey: string
-  /** AIDO 对话「变成任务」预填（优先于草稿；提交/取消后由 App 清除，不改变草稿作用域语义） */
+  /** AI工作面板 对话「变成任务」预填（优先于草稿；提交/取消后由 App 清除，不改变草稿作用域语义） */
   prefill?: { title: string; desc: string } | null
   onCancel: () => void
   /** 创建：成功 resolve 关窗；失败 reject 保持打开并就地显示错误 */
@@ -43,7 +43,7 @@ export function TModal(props: {
 }) {
   const { categories, presets, tasks, fixedParent, followName, draftKey, prefill, onCancel, onCreate } = props
   // DSH-19：挂载即恢复该作用域的标题/描述草稿（弹窗每次打开都是全新挂载，懒初始化恰好读一次）；
-  // AIDO 对话「变成任务」时 App 传 prefill，优先于草稿
+  // AI工作面板 对话「变成任务」时 App 传 prefill，优先于草稿
   const [title, setTitle] = useState(() => prefill?.title ?? loadDraft(`${draftKey}title`))
   const [desc, setDesc] = useState(() => prefill?.desc ?? loadDraft(`${draftKey}desc`))
   const [pri, setPri] = useState('medium')

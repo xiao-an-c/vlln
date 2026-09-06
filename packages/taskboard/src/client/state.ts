@@ -5,13 +5,12 @@
 import { useState, useEffect } from 'react'
 import type { TaskStatus, TaskPriority } from '../types'
 
-// DSH-12 项目更名：Taskboard → AIDO（爱做）。
-// AIDO = "AI Do"：AI 像人类用待办清单一样，在这里领任务、干活、交验收。
-// 只改品牌展示名；包名 / 模型工具名（taskboard_*）/ RPC 路由 / 存储文件等内部标识
-// 保持 taskboard 词干不变（已安装身份与既有 prompt 契约的兼容性，见 README「命名」）。
-export const APP_NAME = 'AIDO'
+// 品牌更名史：DSH-12 Taskboard → AIDO（爱做）；后因「爱做」谐音拗口，应用户反馈定名「AI工作面板」。
+// 只改品牌展示名；包名 / 模型工具名（taskboard_*）/ RPC 路由 / 存储文件 / 会话前缀（aido-chat-）
+// 等内部标识保持不变（已安装身份与既有 prompt 契约的兼容性，见 README「命名」）。
+export const APP_NAME = 'AI工作面板'
 export const APP_SUB = 'AI 任务清单'
-export const APP_TITLE = 'AIDO（爱做）· AI 任务清单'
+export const APP_TITLE = 'AI工作面板 · AI 任务清单'
 
 /** 看板列顺序与列头文案 */
 export const STATUS_ORDER: TaskStatus[] = ['backlog', 'todo', 'in_progress', 'in_review', 'blocked', 'done', 'canceled']

@@ -1,4 +1,4 @@
-// @vlln/dsh-plugin-taskboard 浏览器 half：AIDO 规划助手面板（看板左栏·与分类二选一面板，DSH-25 起）。
+// @vlln/dsh-plugin-taskboard 浏览器 half：AI工作面板 规划助手面板（看板左栏·与分类二选一面板，DSH-25 起）。
 // 交互完全对齐 DSH 原生对话（dsh-client-ui-conversation 的视觉规格，token 实测自运行页面）：
 // - 助手消息：无气泡平文（16px/24px，label-primary），Markdown 渲染
 // - 人类消息：右对齐气泡（--dsw-specific-bubble，圆角 22，padding 10 16，max-width 82%）

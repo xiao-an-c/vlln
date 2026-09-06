@@ -35,9 +35,9 @@ module.exports = __toCommonJS(index_exports);
 
 // src/client/state.ts
 var import_react = require("react");
-var APP_NAME = "AIDO";
+var APP_NAME = "AI\u5DE5\u4F5C\u9762\u677F";
 var APP_SUB = "AI \u4EFB\u52A1\u6E05\u5355";
-var APP_TITLE = "AIDO\uFF08\u7231\u505A\uFF09\xB7 AI \u4EFB\u52A1\u6E05\u5355";
+var APP_TITLE = "AI\u5DE5\u4F5C\u9762\u677F \xB7 AI \u4EFB\u52A1\u6E05\u5355";
 var STATUS_ORDER = ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "canceled"];
 var STATUS_LABELS = {
   backlog: "\u5F85\u6279\u51C6",
@@ -375,7 +375,7 @@ function injectTaskboardStyles() {
     ".tb-toast-host{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:10080;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;}",
     ".tb-toast{max-width:min(420px,86vw);background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.28);padding:9px 16px;font-size:13px;line-height:1.45;opacity:1;transition:opacity .2s ease,transform .2s ease;}",
     ".tb-toast.tb-toast-out{opacity:0;transform:translateY(-6px);}",
-    // ─── AIDO 对话（看板左栏·与分类二选一面板，视觉规格对齐 DSH 原生对话，token 实测自运行页面）───
+    // ─── AI工作面板 对话（看板左栏·与分类二选一面板，视觉规格对齐 DSH 原生对话，token 实测自运行页面）───
     // DSH-25：对话为左栏流内列（flex:1 占切换行以下全部高度），不再是右栏顶层（DSH-22 的 z 轴层叠已删）。
     // 不透明底色必须有——透明会透出下层内容（DSH-22 验收打回的真实缺陷，挪到左栏后同理保留）；
     // flex 纵向布局撑起 滚动区(flex:1)/composer 结构不变。

@@ -1,4 +1,4 @@
-// AIDO taskboard host half — RPC + domain smoke test (refactored code, no DSH runtime needed).
+// AI工作面板 taskboard host half — RPC + domain smoke test (refactored code, no DSH runtime needed).
 ''/*
  * 用法：node test/memtest.host.cjs
  * Host half 冒烟测试（RPC 栅栏 + 任务域 + agent 操作）：先用 esbuild 把 src 的
@@ -378,7 +378,7 @@ async function rpc(method, args) {
       rwi.includes(`task_id（认领与提交必须用这个 opaque id）: ${rwTask.id}`)
       && rwi.includes('- [human:web-client] 边界错了')
       && rwi.includes('（系统）') && rwi.includes('继续返工') && rwi.includes('不要重新读取大量文件')
-      && !rwi.startsWith('你是 AIDO 自动化 Worker'))
+      && !rwi.startsWith('你是 AI工作面板 自动化 Worker'))
     check('DSH-21 返工指令：无反馈时提示 taskboard_get 自查',
       buildReworkInstruction(rwTask, '/tmp/rw', []).includes('没有附带评论'))
 
@@ -463,7 +463,7 @@ async function rpc(method, args) {
         && agents.rec.followups[0].content[0].text.includes('打回相关评论')
         && agents.rec.followups[0].content[0].text.includes('[human:web-client] 边界处理错了')
         && agents.rec.followups[0].content[0].text.includes('（系统）')
-        && !agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+        && !agents.rec.followups[0].content[0].text.startsWith('你是 AI工作面板 自动化 Worker'))
       check('DSH-21 调度：续聊 sessionId 保持不变，回合结束 dispose',
         t.sessionId === 'taskboard-auto-prev' && agents.rec.disposed === 1)
     }
@@ -476,7 +476,7 @@ async function rpc(method, args) {
       check('DSH-21 调度：回落会话换新 auto id 并回写任务',
         t.sessionId !== 'taskboard-auto-lost' && t.sessionId.startsWith('taskboard-auto-')
         && agents.rec.created[0].sessionId === t.sessionId)
-      check('DSH-21 调度：回落发完整任务书', agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+      check('DSH-21 调度：回落发完整任务书', agents.rec.followups[0].content[0].text.startsWith('你是 AI工作面板 自动化 Worker'))
     }
     // 3) 首派（无 sessionId）→ 直接 create，不 resume
     {
@@ -485,7 +485,7 @@ async function rpc(method, args) {
       await runTick([t], [], agents)
       check('DSH-21 调度：首派直接 create 不 resume',
         agents.rec.created.length === 1 && agents.rec.resumed.length === 0
-        && agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+        && agents.rec.followups[0].content[0].text.startsWith('你是 AI工作面板 自动化 Worker'))
     }
     // 4) 宿主过旧（agents 服务无 resume）→ 回落 create
     {
@@ -511,7 +511,7 @@ async function rpc(method, args) {
         && agents.rec.liveFollowups.length === 1
         && agents.rec.liveFollowups[0].content[0].text.includes('打回相关评论')
         && agents.rec.liveFollowups[0].content[0].text.includes('[human:web-client] 边界处理错了')
-        && !agents.rec.liveFollowups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+        && !agents.rec.liveFollowups[0].content[0].text.startsWith('你是 AI工作面板 自动化 Worker'))
       check('DSH-21 填入对话：借用会话不 dispose 不登记结束，任务坐标与 sessionId 保持不变',
         agents.rec.disposed === 0 && t.sessionId === 'taskboard-auto-live' && t.status === 'todo')
     }
@@ -580,7 +580,7 @@ async function rpc(method, args) {
         agents.rec.created.length === 1 && agents.rec.created[0].sessionId === tNew.sessionId
         && tOld.status === 'todo' && tOld.claimedBy === null
         && agents.rec.followups.length === 1
-        && agents.rec.followups[0].content[0].text.startsWith('你是 AIDO 自动化 Worker'))
+        && agents.rec.followups[0].content[0].text.startsWith('你是 AI工作面板 自动化 Worker'))
     }
   }
 
@@ -1002,7 +1002,7 @@ async function rpc(method, args) {
   await handler(getReq, res)
   check('GET 405', res.statusCode === 405)
 
-  // ---- AIDO 规划助手（chat.ts）：会话懒创建 + 规划师组合 + feed 折叠 + 官方工具展示 + 取消 ----
+  // ---- AI工作面板 规划助手（chat.ts）：会话懒创建 + 规划师组合 + feed 折叠 + 官方工具展示 + 取消 ----
   // DSH-20 回归口：事件载荷在 event.data 里（与 dsh-session 发射路径、真实持久化日志核对）；
   // 工具行走官方 presenter 链（ctx.tools.get(name).presentCall），无 presenter 回落工具名；
   // setup 窗口内挂规划师人设（complete persona）+ 执行工具围栏（restrict 逐名 deny）。
@@ -1083,7 +1083,7 @@ async function rpc(method, args) {
       composed[0].denied.includes('bash') && composed[0].denied.includes('write')
       && composed[0].denied.includes('ask_user_question') && composed[0].denied.includes('taskboard_claim')
       && !composed[0].denied.includes('pwsh') && !composed[0].denied.includes('taskboard_draft'))
-    // 验收反馈「无法感知 AIDO 数据」：看板实时注入接线 + 函数 text 读到活 store（注入后新建任务可见）
+    // 验收反馈「无法感知 AI工作面板 数据」：看板实时注入接线 + 函数 text 读到活 store（注入后新建任务可见）
     check('chat：aido:board 注入已接线且 text 渲染绑定项目',
       composed[0].contexts.length === 1 && composed[0].contexts[0].name === 'aido:board'
       && typeof composed[0].contexts[0].text === 'function'
@@ -1129,7 +1129,7 @@ async function rpc(method, args) {
     check('chat：status ready=true', r.ready === true)
     r = chat.cancel({ projectId: 'ws-1' })
     check('chat：cancel 以 user 原因打断', r.ok === true && cancelled.length === 1 && cancelled[0].kind === 'user')
-    check('chat：会话标题按项目命名（规划助手）', renamed === 'AIDO 规划助手 · 测试项目')
+    check('chat：会话标题按项目命名（规划助手）', renamed === 'AI工作面板 规划助手 · 测试项目')
     chat.disposeAll()
     check('chat：disposeAll 回收会话', disposed === 1)
   }
@@ -1335,7 +1335,7 @@ async function rpc(method, args) {
         && !PLANNER_DENIED_TOOLS.includes('read') && !PLANNER_DENIED_TOOLS.includes('web_search'))
       check('planner：围栏不误伤研究/起草工具', PLANNER_DENIED_TOOLS.includes('edit') && PLANNER_DENIED_TOOLS.includes('str_replace_editor')
         && PLANNER_DENIED_TOOLS.includes('taskboard_submit_review') && PLANNER_DENIED_TOOLS.includes('taskboard_comment'))
-      // 验收反馈「无法感知 AIDO 数据」：看板实时注入（text 是函数 → 每次模型步重算，读到新鲜看板）
+      // 验收反馈「无法感知 AI工作面板 数据」：看板实时注入（text 是函数 → 每次模型步重算，读到新鲜看板）
       check('planner：aido:board 运行时上下文已注册（函数 text 每步重算）', r.board === true
         && contexts.length === 1 && contexts[0].name === PLANNER_BOARD_CONTEXT_NAME && contexts[0].order === 70
         && typeof contexts[0].text === 'function'
@@ -1390,7 +1390,7 @@ async function rpc(method, args) {
         { id: 'task-4', identifier: 'B-9', projectId: 'ws-b', title: '别的项目的任务', description: '', status: 'todo', priority: 'low', labels: [], categoryId: null, version: 1, claimedBy: null, reviewResult: '', createdAt: '2026-08-30T00:00:00.000Z', updatedAt: '2026-08-30T00:00:00.000Z', parentTaskId: null },
       ],
       comments: [
-        { id: 'c1', taskId: 'task-1', author: 'aido:planner', body: '由 AIDO 规划助手起草（backlog，等待人类审批后才会派工）。', system: true, at: '2026-08-30T01:00:00.000Z' },
+        { id: 'c1', taskId: 'task-1', author: 'aido:planner', body: '由 AI工作面板 规划助手起草（backlog，等待人类审批后才会派工）。', system: true, at: '2026-08-30T01:00:00.000Z' },
       ],
       seq: {}, automation: {},
     }
@@ -2852,7 +2852,7 @@ async function rpc(method, args) {
       check('DSH-52 重启模拟：dshSessionId 保持 X 且随 v4 落盘',
         blob52().version === 4 && blob52().sessions[Object.keys(blob52().sessions)[0]].dshSessionId === X)
       check('DSH-52 重启模拟：linker 幂等重挂原会话 + 标题沿用',
-        gB.attached.includes(X) && gB.renamed.includes('AIDO 规划助手 · 测试项目'))
+        gB.attached.includes(X) && gB.renamed.includes('AI工作面板 规划助手 · 测试项目'))
       chatB.disposeAll()
     }
 

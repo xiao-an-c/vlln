@@ -1,12 +1,12 @@
-# AIDO（爱做）· AI 任务清单
+# AI工作面板 · AI 任务清单
 
 `@vlln/dsh-plugin-taskboard` —— 给 AI 的任务列表管理器（DSH-taskboard 复刻改造版，静态 bundle 插件）：
 AI 像人类用待办清单一样，在这里看板领任务、干活、交验收，人类保留验收权威。
 
-## 命名（DSH-12）
+## 命名（DSH-12 起更名史）
 
-- **展示名**：**AIDO**（英文，取自 "AI Do"——AI 领任务动手做）/** 爱做**（中文名，谐音 AIDO）。
-  应用于看板头部标题、侧栏入口、Worker 指令开头（`你是 AIDO 自动化 Worker`）与本文档。
+- **展示名**：**AI工作面板**（曾用名 **AIDO／爱做**，取自 "AI Do"；因「爱做」谐音拗口，后应用户反馈弃用）。
+  应用于看板头部标题、侧栏入口、Worker 指令开头（`你是 AI工作面板 自动化 Worker`）与本文档。
 - **内部标识保留 taskboard 词干**：包名 `@vlln/dsh-plugin-taskboard`、模型工具名 `taskboard_*`、
   RPC 路由 `/taskboard-rpc`、存储文件 `.dsh/taskboard-dynamic.json`、CSS 前缀 `tb-` 均不变——
   包名是已安装的插件身份（改名需重装 profile），工具名是既有 preset prompt 的调用契约；
@@ -58,7 +58,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 - **工作空间选择记忆**（DSH-24）：头部工作区下拉的选择落 localStorage（`tb:proj:last`，风格同
   `tb:width:right`，读写失败静默降级），刷新浏览器/重开看板后自动恢复上次选中的工作空间；
   记忆 id 不在快照项目列表（store 重置等）时回落第一个项目，并把存储值同步修正为回落 id（不留僵尸值）
-- **AIDO 规划助手（聊天面板）**：左栏顶部「助手」tab 展开聊天面板（DSH-25 返工：与分类二选一切换）——每个项目维护一个**规划会话列表**
+- **AI工作面板 规划助手（聊天面板）**：左栏顶部「助手」tab 展开聊天面板（DSH-25 返工：与分类二选一切换）——每个项目维护一个**规划会话列表**
   （DSH-20 验收反馈：可新建 AI 助手会话、切换/查看历史会话）。会话（ChatMeta）归插件所有并随 feed 落盘
   （`.dsh/taskboard-chat.json` v4，每项目上限 30 个；旧「按项目单会话」格式自动迁移为「历史会话」；
   v4 起随快照落盘项目级模型选择 `modelSelections`，DSH-45）；
@@ -80,7 +80,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
     的 setup 窗口内由 `planner.composePlanner` 组合规划助手：注册同名 `deployment:persona` 段且
     `complete: true`（作用域最近者胜，官方 dsh-subagent 同款 shadow 手法），整个系统提示就是规划师人设；
     预设仍挂载但只作「研究工具载体」（read/glob/grep/web_search…）
-  - **AIDO 数据定位注入（验收反馈两轮返工：先补注入，再改轻量）**：setup 注册 `aido:board` 运行时
+  - **AI工作面板 数据定位注入（验收反馈两轮返工：先补注入，再改轻量）**：setup 注册 `aido:board` 运行时
     上下文（`systemPrompt.context`，text 为函数、**每次模型步重算**；complete persona 只压制
     sections、不压制 contexts——dsh-system-prompt assemble 源码核实）。**注入的是定位指针而非数据
     本体**：绑定项目（project_id/路径）、全部项目清单、分类（category_id）、任务统计一行计数、
@@ -507,7 +507,7 @@ AI 像人类用待办清单一样，在这里看板领任务、干活、交验�
 | `draft.ts` | 输入草稿本地持久化（DSH-19）：localStorage 单根键映射（TTL 14 天 / 上限 100 条），评论按任务、新建按项目(+父任务)作用域；存储不可用时静默降级 |
 | `styles.ts` | 自管 `<style>` 标签（全部 `--dsw-alias-*` 设计令牌） |
 | `rpc.ts` | `call()`：同源 fetch POST 封装（`RpcError` 带 code，结构化分支） |
-| `state.ts` | 品牌常量（AIDO）/ 状态与优先级文案 / 完成列折叠阈值 + 浮层开关状态（EntryBtn ↔ App 共享） |
+| `state.ts` | 品牌常量（AI工作面板）/ 状态与优先级文案 / 完成列折叠阈值 + 浮层开关状态（EntryBtn ↔ App 共享） |
 | `md.tsx` | 零依赖 Markdown 解析器（JSX 元素输出、转义安全；DSH-8） |
 | `toast.ts` | 轻量 toast（DSH-10：body 级单例容器 + 自动消失，会话已删除提示） |
 | `react-dom.d.ts` | react-dom 最小 ambient 类型（模块表 seed，仓库无 @types/react-dom） |

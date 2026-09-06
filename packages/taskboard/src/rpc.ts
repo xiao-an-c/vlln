@@ -26,7 +26,7 @@ export interface RpcDeps {
   presets: PresetRegistry
   /** DSH-15：会话查看层（存活/结束登记/回放），看板「查看会话」的 host 数据源 */
   sessionView: SessionView
-  /** AIDO 对话（聊天面板）：按项目常驻会话 + 流式 feed */
+  /** AI工作面板 对话（聊天面板）：按项目常驻会话 + 流式 feed */
   chat: ChatAdvisor
 }
 
@@ -160,7 +160,7 @@ export function createRpcHandler(deps: RpcDeps): (req: IncomingMessage, res: Ser
       const sessionId = str(a.sessionId, 'sessionId', 80)
       return sessionView.transcript(sessionId)
     },
-    // ---- AIDO 规划助手（聊天面板）：按项目维护会话列表（新建/切换/查看历史） ----
+    // ---- AI工作面板 规划助手（聊天面板）：按项目维护会话列表（新建/切换/查看历史） ----
     'chat.status': (a) => {
       findProject(store, str(a.projectId, 'projectId', 64))
       return chat.status(a)

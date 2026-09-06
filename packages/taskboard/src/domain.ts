@@ -430,7 +430,7 @@ export function createDomain({ store, persist, presets }: { store: TaskStore; pe
     const created = createTask({ ...args, startStatus: 'backlog' })
     const view = created.task as { id: string }
     const task = findTask(store, view.id)
-    addComment(task, 'aido:planner', '由 AIDO 规划助手起草（backlog，等待人类审批后才会派工）。', true)
+    addComment(task, 'aido:planner', '由 AI工作面板 规划助手起草（backlog，等待人类审批后才会派工）。', true)
     persist()
     return created
   }

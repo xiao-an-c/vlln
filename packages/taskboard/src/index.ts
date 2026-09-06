@@ -8,7 +8,7 @@
 // - 自动派工调度器：每 10s 扫描 todo，自动创建真实 Agent 会话（模式按需选择：任务 > 项目 > standard，cwd = 所属工作区）→ auto.ts / presets.ts
 // - Worker 会话关联（DSH-10）：按任务内容命名会话标题 + 挂进工作区分组 + 历史会话回填 → sessions.ts
 // - 会话查看层（DSH-15）：Worker 结束登记 + 存活检测 + 已结束会话回放（看板「查看会话」兜底）→ sessionview.ts
-// - AIDO 规划助手（聊天面板）：每项目一个常驻 Agent 会话（cwd=项目路径，规划师人设 + 只读研究/起草围栏）+ session/event 流式 feed → chat.ts / planner.ts
+// - AI工作面板 规划助手（聊天面板）：每项目一个常驻 Agent 会话（cwd=项目路径，规划师人设 + 只读研究/起草围栏）+ session/event 流式 feed → chat.ts / planner.ts
 // - 自动验收回合（DSH-51）：放权任务交验进入 in_review 时自动给活规划助手投结构化验收回合（失败降级留人兜底）→ agent.ts / chat.ts
 // - 模型工具：taskboard_list/get/claim/comment/submit_review/block/release_claim → tools.ts
 // - RPC：webServer 前缀路由 /taskboard-rpc（回环 + 同源 Origin 双栅栏）→ rpc.ts

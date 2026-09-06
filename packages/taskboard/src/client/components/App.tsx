@@ -5,7 +5,7 @@
 // 列渲染在 BoardColumn，卡片与角标在 TaskCard，展示工具在 util.ts。
 //
 // DSH-8 优化：看板可全屏（头部 ⛶）、Markdown 渲染、body 级 Portal 浮动窗口语义；
-// DSH-12 优化：更名 AIDO、done/canceled 列折叠、Esc 分层退出（全屏 → 详情 → 关板，一次一层）。
+// DSH-12 优化：更名 AI工作面板、done/canceled 列折叠、Esc 分层退出（全屏 → 详情 → 关板，一次一层）。
 // DSH-14 优化：任务关联（子任务 ↔ 主任务，Obsidian 式双向链接）—— 关联派生数据（卡片角标）、
 // 详情双向链接区（主任务/子任务互访）、新建/编辑弹窗与详情的主任务选择、从父任务新建子任务；
 // 返工补依赖序：子任务是依赖项——快照归一带依赖进度，卡片 ⛔ 依赖未完成角标，详情依赖告警横幅。
@@ -245,7 +245,7 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
   const [catSel, setCatSel] = useState('')
   const [error, setError] = useState('')
   const [modal, setModal] = useState<'' | 'task'>('')
-  // AIDO 对话：助手面板开关（绑定当前选中项目；DSH-25 返工起与分类在左栏二选一切换，
+  // AI工作面板 对话：助手面板开关（绑定当前选中项目；DSH-25 返工起与分类在左栏二选一切换，
   // chatOpen=true = 左栏显示助手面板、分类面板让位；头部不再另设对话开关）
   const [chatOpen, setChatOpen] = useState(false)
   // 新建弹窗重挂计数：对话「变成任务」预填草稿后强制 TModal 重读草稿（弹窗已开时也生效）
@@ -301,7 +301,7 @@ export function App({ ctx }: { ctx: BoardClientContext }) {
     setModal('task')
   }
 
-  /** AIDO 对话「变成任务」：建议预填进当前项目的新建弹窗（prefill prop + bump nonce 强制重挂） */
+  /** AI工作面板 对话「变成任务」：建议预填进当前项目的新建弹窗（prefill prop + bump nonce 强制重挂） */
   function composeTaskFromChat(title: string, desc: string): void {
     setChatPrefill({ title, desc })
     setNewParent(null)

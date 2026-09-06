@@ -16,7 +16,7 @@
 | `packages/vscode-open`（`@vlln/dsh-plugin-vscode-open`） | 会话头部「VSCode」按钮：用本机 VSCode 打开当前会话所属工作区 |
 | `packages/better-sidebar-services`（`@vlln/dsh-plugin-better-sidebar-services`） | 服务启动器 better-sidebar 页签：自动扫描当前会话工作区发现 NodeJS/Java 服务（浅层，不扫依赖树）+ `dsh.services.json` 项目描述文件（复杂项目显式声明 + 按组一键启动），树形快捷方式一键启停 + 实时日志查看 |
 | `packages/better-sidebar-xueqiu`（`@vlln/dsh-plugin-better-sidebar-xueqiu`） | 雪球行情 better-sidebar 页签：左栏入口按钮 + 行情/热榜/搜索/快讯/K线详情 + 一键 Chrome 抓取登录 Cookie；宿主数据层带请求闸门/TTL 缓存/Cookie 自愈 |
-| `packages/taskboard`（`@vlln/dsh-plugin-taskboard`） | AIDO（爱做）· AI 任务清单看板：工作区自动同步为项目 + 分类过滤 + 七状态任务生命周期 + 乐观版本 CAS + 人类专属验收 + 自动派工 Worker（执行模式按需选择，cwd 跟随工作区）+ Worker 会话分组/命名；浏览器 half 为 TSX 声明式 UI（严格类型，附 jsdom 内存浏览器冒烟测试） |
+| `packages/taskboard`（`@vlln/dsh-plugin-taskboard`） | AI工作面板 · AI 任务清单看板：工作区自动同步为项目 + 分类过滤 + 七状态任务生命周期 + 乐观版本 CAS + 人类专属验收 + 自动派工 Worker（执行模式按需选择，cwd 跟随工作区）+ Worker 会话分组/命名；浏览器 half 为 TSX 声明式 UI（严格类型，附 jsdom 内存浏览器冒烟测试） |
 
 ### 本地私有（`.gitignore` 排除，不入库、不分发）
 
